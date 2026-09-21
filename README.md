@@ -105,7 +105,7 @@ To run from source, follow this steps:
     ![Photo Cull running dialog](windows_run.png)
 
     - Opens your default browser automatically.
-    - Remembers last selected directories in `~/.photocull/state.json`.
+    - Offers recent photo/data directory pairs and remembers up to ten configurations in `~/.photocull/state.json`.
 
     Optional arguments:
 

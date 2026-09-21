@@ -35,6 +35,7 @@ let photoStatsDirty = true;
 let previousSelectedIndexes = new Set();
 let previousActiveIndex = -1;
 let currentDir = '';
+let includeSubdirectories = false;
 let ratingSelector = null;
 let ratingSelectorBackdrop = null;
 let ratingSelectorSourceElement = null;
@@ -53,6 +54,7 @@ const sort2Btn    = document.getElementById('sort2-toggle');
 const infoBtn     = document.getElementById('info-toggle');
 const ratingBtn   = document.getElementById('rating-toggle');
 const groupBtn    = document.getElementById('group-toggle');
+const directoryScopeBtn = document.getElementById('directory-scope-toggle');
 const groupDateWrap = document.getElementById('group-date-wrap');
 const groupDateIntervalSelect = document.getElementById('group-date-interval');
 const groupNameWrap = document.getElementById('group-name-wrap');
@@ -106,6 +108,26 @@ grid.addEventListener('click', (event) => {
   const index = Number.parseInt(cell.dataset.index || '', 10);
   if (!Number.isInteger(index) || index < 0) return;
   handleCellSelection(index, event);
+});
+
+statsBar?.addEventListener('click', (event) => {
+  const segment = event.target.closest('.stats-segment');
+  if (!segment || !statsBar.contains(segment)) return;
+
+  const selectedRating = segment.dataset.rating;
+  selectedIndexes = new Set(
+    imageList.reduce((indexes, item, index) => {
+      const rating = String(item.rating || '').trim();
+      if ((selectedRating === 'unrated' && !['1', '2', '3', '4', '5'].includes(rating)) || rating === selectedRating) {
+        indexes.push(index);
+      }
+      return indexes;
+    }, [])
+  );
+  activeIndex = selectedIndexes.size > 0 ? Math.min(...selectedIndexes) : -1;
+  anchorIndex = activeIndex;
+  setKeyboardTarget('grid');
+  updateSelectionStyles();
 });
 
 function updateSortButton() {
@@ -272,6 +294,20 @@ function setGroupSeparatorsVisible(visible) {
   if (groupBtn) {
     groupBtn.textContent = groupSeparatorsVisible ? 'Hide Groups' : 'Show Groups';
   }
+}
+
+function setIncludeSubdirectories(visible) {
+  includeSubdirectories = Boolean(visible);
+  directoryScopeBtn.textContent = includeSubdirectories
+    ? 'Include subdirectories'
+    : 'Current directory';
+  directoryScopeBtn.setAttribute('aria-pressed', String(includeSubdirectories));
+}
+
+function toggleDirectoryScope() {
+  setIncludeSubdirectories(!includeSubdirectories);
+  localStorage.setItem('includeSubdirectories', includeSubdirectories ? 'true' : 'false');
+  loadImages(currentDir);
 }
 
 function initGroupSeparators() {
@@ -567,6 +603,9 @@ function updatePhotoStats() {
 
     const part = document.createElement('span');
     part.className = `stats-segment ${segment.className}`;
+    part.dataset.rating = segment.key;
+    part.tabIndex = 0;
+    part.setAttribute('role', 'button');
     const proportionalWidth = (value / imageList.length) * 100;
     const minChars = `${segment.label} ${value}`.length*2 + 1;
     part.style.flexGrow = String(value);
@@ -1668,6 +1707,12 @@ document.addEventListener('keydown', (event) => {
     return;
   }
 
+  if (isNoModifier(event) && event.key.toLowerCase() === 'a') {
+    event.preventDefault();
+    toggleDirectoryScope();
+    return;
+  }
+
   if (isNoModifier(event) && event.key.toLowerCase() === 'x') {
     event.preventDefault();
     setExifOverlayVisible(!exifOverlayVisible);
@@ -1812,6 +1857,10 @@ helpCloseBtn.addEventListener('click', () => {
   setHelpVisible(false);
 });
 
+directoryScopeBtn.addEventListener('click', () => {
+  toggleDirectoryScope();
+});
+
 helpModal.addEventListener('click', (event) => {
   if (event.target === helpModal) {
     setHelpVisible(false);
@@ -1846,7 +1895,7 @@ async function loadImages(dir) {
   imageLoadController = new AbortController();
 
   try {
-    const res = await fetch(`/api/images?dir=${encodeURIComponent(dir)}&load_id=${encodeURIComponent(loadId)}`, {
+    const res = await fetch(`/api/images?dir=${encodeURIComponent(dir)}&recursive=${includeSubdirectories ? '1' : '0'}&load_id=${encodeURIComponent(loadId)}`, {
       signal: imageLoadController.signal,
     });
     if (!res.ok) throw new Error(res.statusText);
@@ -1988,6 +2037,8 @@ async function initTree() {
   } catch (e) {
     console.error('Failed to load tree:', e);
   }
+
+  setIncludeSubdirectories(localStorage.getItem('includeSubdirectories') === 'true');
 
   // Load root images on startup
   loadImages('');

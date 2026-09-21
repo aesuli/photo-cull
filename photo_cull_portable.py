@@ -39,6 +39,7 @@ def _exe_dir() -> Path:
 
 _STATE_DIR = Path.home() / ".photocull"
 _STATE_FILE = _STATE_DIR / "state.json"
+_MAX_RECENT_CONFIGURATIONS = 10
 
 
 def _load_state() -> dict:
@@ -48,12 +49,42 @@ def _load_state() -> dict:
         return {}
 
 
-def _save_state(photo_dir: Path, data_dir: Path) -> None:
+def _recent_configurations(state: dict) -> list[tuple[Path, Path]]:
+    """Return valid, unique saved photo/data directory pairs."""
+    configurations: list[tuple[Path, Path]] = []
+    raw_configurations = state.get("recent_configurations", [])
+    if not isinstance(raw_configurations, list):
+        raw_configurations = []
+
+    for configuration in raw_configurations:
+        if not isinstance(configuration, dict):
+            continue
+        photo_dir = configuration.get("photo_dir")
+        data_dir = configuration.get("data_dir")
+        if isinstance(photo_dir, str) and isinstance(data_dir, str):
+            pair = (Path(photo_dir), Path(data_dir))
+            if pair not in configurations:
+                configurations.append(pair)
+
+    return configurations[:_MAX_RECENT_CONFIGURATIONS]
+
+
+def _save_state(photo_dir: Path, data_dir: Path, state: dict) -> None:
     try:
+        selected_pair = (photo_dir, data_dir)
+        recent_configurations = [
+            pair for pair in _recent_configurations(state) if pair != selected_pair
+        ]
+        recent_configurations.insert(0, selected_pair)
         _STATE_DIR.mkdir(parents=True, exist_ok=True)
         _STATE_FILE.write_text(
             json.dumps(
-                {"photo_dir": str(photo_dir), "data_dir": str(data_dir)},
+                {
+                    "recent_configurations": [
+                        {"photo_dir": str(photo), "data_dir": str(data)}
+                        for photo, data in recent_configurations[:_MAX_RECENT_CONFIGURATIONS]
+                    ],
+                },
                 indent=2,
             ),
             encoding="utf-8",
@@ -67,13 +98,14 @@ def _save_state(photo_dir: Path, data_dir: Path) -> None:
 def _run_startup_dialog(
     init_photo_dir: Path | None,
     init_data_dir: Path,
+    recent_configurations: list[tuple[Path, Path]],
 ) -> tuple[Path, Path] | None:
     """Show the startup configuration dialog.
 
     Returns (photo_dir, data_dir) when the user clicks Start, or None on cancel.
     """
     import tkinter as tk
-    from tkinter import filedialog
+    from tkinter import filedialog, ttk
 
     result: list[tuple[Path, Path] | None] = [None]
 
@@ -84,6 +116,21 @@ def _run_startup_dialog(
 
     photo_var = tk.StringVar(value=str(init_photo_dir) if init_photo_dir else "")
     data_var = tk.StringVar(value=str(init_data_dir))
+    recent_var = tk.StringVar()
+
+    recent_labels = [
+        f"Photos: {photo_dir} | Data: {data_dir}"
+        for photo_dir, data_dir in recent_configurations
+    ]
+
+    def _select_recent(_event=None):
+        try:
+            photo_dir, data_dir = recent_configurations[recent_labels.index(recent_var.get())]
+        except ValueError:
+            return
+        photo_var.set(str(photo_dir))
+        data_var.set(str(data_dir))
+        _update_start_btn()
 
     def _browse_photo():
         current = photo_var.get() or os.getcwd()
@@ -129,28 +176,44 @@ def _run_startup_dialog(
         row=0, column=0, columnspan=3, pady=(0, 14), sticky="w"
     )
 
+    if recent_labels:
+        tk.Label(outer, text="Recent configurations", font=FONT_BOLD, anchor="w").grid(
+            row=1, column=0, columnspan=3, sticky="w"
+        )
+        recent_dropdown = ttk.Combobox(
+            outer,
+            textvariable=recent_var,
+            values=recent_labels,
+            font=FONT,
+            width=ENTRY_W + 9,
+            state="readonly",
+        )
+        recent_dropdown.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(2, 0))
+        recent_dropdown.bind("<<ComboboxSelected>>", _select_recent)
+
+    photo_row = 3 if recent_labels else 1
     tk.Label(outer, text="Photo directory", font=FONT_BOLD, anchor="w").grid(
-        row=1, column=0, columnspan=3, sticky="w"
+        row=photo_row, column=0, columnspan=3, sticky="w"
     )
     tk.Entry(outer, textvariable=photo_var, font=FONT, width=ENTRY_W, state="readonly").grid(
-        row=2, column=0, columnspan=2, sticky="ew", pady=(2, 0)
+        row=photo_row + 1, column=0, columnspan=2, sticky="ew", pady=(2, 0)
     )
     tk.Button(outer, text="Browse\u2026", font=FONT, command=_browse_photo).grid(
-        row=2, column=2, padx=(6, 0), pady=(2, 0)
+        row=photo_row + 1, column=2, padx=(6, 0), pady=(2, 0)
     )
 
     tk.Label(outer, text="Data directory  (ratings & thumbnails)", font=FONT_BOLD, anchor="w").grid(
-        row=3, column=0, columnspan=3, sticky="w", pady=(12, 0)
+        row=photo_row + 2, column=0, columnspan=3, sticky="w", pady=(12, 0)
     )
     tk.Entry(outer, textvariable=data_var, font=FONT, width=ENTRY_W, state="readonly").grid(
-        row=4, column=0, columnspan=2, sticky="ew", pady=(2, 0)
+        row=photo_row + 3, column=0, columnspan=2, sticky="ew", pady=(2, 0)
     )
     tk.Button(outer, text="Browse\u2026", font=FONT, command=_browse_data).grid(
-        row=4, column=2, padx=(6, 0), pady=(2, 0)
+        row=photo_row + 3, column=2, padx=(6, 0), pady=(2, 0)
     )
 
     btn_frame = tk.Frame(outer)
-    btn_frame.grid(row=5, column=0, columnspan=3, pady=(20, 0), sticky="e")
+    btn_frame.grid(row=photo_row + 4, column=0, columnspan=3, pady=(20, 0), sticky="e")
     tk.Button(btn_frame, text="Cancel", font=FONT, width=10, command=_cancel).pack(
         side="left", padx=(0, 8)
     )
@@ -205,26 +268,32 @@ def main() -> int:
 
     state = _load_state()
 
+    recent_configurations = _recent_configurations(state)
+
     if args.directory:
         init_photo_dir: Path | None = Path(args.directory).resolve()
-    elif state.get("photo_dir"):
-        init_photo_dir = Path(state["photo_dir"])
+    elif recent_configurations:
+        init_photo_dir = recent_configurations[0][0]
     else:
         init_photo_dir = None
 
     if args.data_dir:
         init_data_dir = Path(args.data_dir).resolve()
-    elif state.get("data_dir"):
-        init_data_dir = Path(state["data_dir"])
+    elif recent_configurations:
+        init_data_dir = recent_configurations[0][1]
     else:
         init_data_dir = _exe_dir()
 
-    dirs = _run_startup_dialog(init_photo_dir, init_data_dir)
+    dirs = _run_startup_dialog(
+        init_photo_dir,
+        init_data_dir,
+        recent_configurations,
+    )
     if dirs is None:
         return 1
     selected_dir, data_dir = dirs
 
-    _save_state(selected_dir, data_dir)
+    _save_state(selected_dir, data_dir, state)
 
     if not selected_dir.is_dir():
         print(f"Error: '{selected_dir}' is not a directory")

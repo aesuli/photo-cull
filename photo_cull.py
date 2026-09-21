@@ -134,7 +134,7 @@ class ApiHandler:
 
     @cherrypy.expose
     @cherrypy.tools.json_out()
-    def images(self, dir="", load_id=""):
+    def images(self, dir="", load_id="", recursive=""):
         """Return image files in *dir* (relative to base_dir).
         Each item: {name, path, date, time, exif, rating}
         """
@@ -146,8 +146,20 @@ class ApiHandler:
         if not abs_dir.is_dir():
             raise cherrypy.HTTPError(404, "Not Found")
         result = []
+        include_subdirectories = str(recursive).lower() in {"1", "true", "yes", "on"}
         try:
-            entries = sorted(abs_dir.iterdir(), key=lambda p: p.name.lower())
+            if include_subdirectories:
+                entries = sorted(
+                    (
+                        entry for entry in abs_dir.rglob("*")
+                        if entry.is_file()
+                        and is_image_file(entry.name)
+                        and not any(part.startswith(".") for part in entry.relative_to(abs_dir).parts)
+                    ),
+                    key=lambda p: str(p).lower(),
+                )
+            else:
+                entries = sorted(abs_dir.iterdir(), key=lambda p: p.name.lower())
         except PermissionError:
             return result
         image_entries = [e for e in entries if e.is_file() and is_image_file(e.name)]
@@ -161,17 +173,23 @@ class ApiHandler:
         )
 
         try:
-            self._app._sync_directory_metadata(
-                abs_dir,
-                image_entries,
-                progress_callback=lambda processed, total: self._app._set_load_progress(
-                    load_id,
-                    phase="Checking metadata",
-                    processed=processed,
-                    total=total,
-                    done=False,
-                ),
-            )
+            metadata_dirs = {}
+            for entry in image_entries:
+                metadata_dirs.setdefault(entry.parent, []).append(entry)
+            metadata_processed = 0
+            for metadata_dir, metadata_entries in metadata_dirs.items():
+                self._app._sync_directory_metadata(
+                    metadata_dir,
+                    metadata_entries,
+                    progress_callback=lambda processed, total: self._app._set_load_progress(
+                        load_id,
+                        phase="Checking metadata",
+                        processed=metadata_processed + processed,
+                        total=total_images,
+                        done=False,
+                    ),
+                )
+                metadata_processed += len(metadata_entries)
             self._app._set_load_progress(
                 load_id,
                 phase="Loading images",
@@ -659,6 +677,7 @@ class PhotoCullingApp:
         <button id="info-toggle" title="Toggle image info overlay">Show Info</button>
         <button id="rating-toggle" title="Toggle image ratings overlay">Show Ratings</button>
         <button id="group-toggle" title="Show/hide rating group separators">Hide Groups</button>
+        <button id="directory-scope-toggle" title="Include subdirectories (A)">Current directory</button>
         <label id="group-date-wrap" for="group-date-interval" title="Grouping interval when main sort is date/time">
             Group Date:
             <select id="group-date-interval">
@@ -735,6 +754,7 @@ class PhotoCullingApp:
                 <p>F : toggle fit/fill image mode.</p>
                 <p>T : toggle light/dark theme.</p>
                 <p>D : show/hide directories sidebar.</p>
+                <p>A : toggle between the current directory and its subdirectories.</p>
                 <p>Z : download selected image(s) with confirmation.</p>
                 <p>+ : decrease number of columns (larger images).</p>
                 <p>- : increase number of columns (smaller images).</p>

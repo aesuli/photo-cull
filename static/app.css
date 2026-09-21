@@ -172,6 +172,14 @@ body {
   white-space: nowrap;
   overflow: visible;
   flex-shrink: 0;
+  cursor: pointer;
+}
+
+#stats-bar .stats-segment:hover,
+#stats-bar .stats-segment:focus-visible {
+  filter: brightness(1.18);
+  outline: 2px solid var(--fg-title);
+  outline-offset: -2px;
 }
 
 #stats-bar .stats-segment.unrated {
@@ -231,6 +239,7 @@ body {
 #sort2-toggle,
 #rating-toggle,
 #group-toggle,
+#directory-scope-toggle,
 #download-btn,
 #info-toggle,
 #help-toggle {
@@ -250,6 +259,7 @@ body {
 #sort2-toggle:hover,
 #rating-toggle:hover,
 #group-toggle:hover,
+#directory-scope-toggle:hover,
 #download-btn:hover,
 #info-toggle:hover,
 #help-toggle:hover {
