@@ -1,0 +1,83 @@
+name: Release
+
+on:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    if: contains(toJSON(github.event.head_commit.message), 'release')
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            sep: ";"
+            asset: PhotoCull-windows.zip
+            built: dist/PhotoCull.exe
+          - os: ubuntu-latest
+            sep: ":"
+            asset: PhotoCull-linux.zip
+            built: dist/PhotoCull
+          - os: macos-latest
+            sep: ":"
+            asset: PhotoCull-macos.zip
+            built: dist/PhotoCull.app
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip pyinstaller -r requirements.txt
+
+      - name: Build executable
+        shell: bash
+        run: |
+          python -m PyInstaller --noconfirm --clean --onefile --windowed \
+            --name PhotoCull --add-data "static${{ matrix.sep }}static" \
+            photo_cull_portable.py
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p out stage/PhotoCull
+          cp -R "${{ matrix.built }}" stage/PhotoCull/
+          cp LICENSE README.md stage/PhotoCull/
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            7z a "out/${{ matrix.asset }}" ./stage/PhotoCull
+          else
+            (cd stage && zip -qr -y "../out/${{ matrix.asset }}" PhotoCull)
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: out/${{ matrix.asset }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - name: Compute version
+        run: echo "VERSION=$(date -u +%Y.%m)-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.VERSION }}
+          name: Release ${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          files: out/*
