@@ -15,6 +15,7 @@ Requirements
 """
 
 import io
+import os
 import re
 import sqlite3
 import sys
@@ -22,10 +23,10 @@ import threading
 import time
 import zipfile
 import cherrypy
+from concurrent.futures import ThreadPoolExecutor
 from html import escape
 from pathlib import Path
 from datetime import datetime
-from urllib.parse import quote
 from cherrypy.lib import static as cherrypy_static
 from PIL import Image, ImageOps
 
@@ -208,13 +209,14 @@ class ApiHandler:
                 meta = bulk_metadata.get(key)
                 if meta is None:
                     fallback_date, fallback_time = self._app._file_modified_metadata(entry)
-                    meta = (fallback_date, fallback_time, "")
+                    meta = (fallback_date, fallback_time, "", 0)
                 result.append({
                     "name": entry.name,
                     "path": rel_path,
                     "date": meta[0],
                     "time": meta[1],
                     "exif": meta[2],
+                    "mtime": meta[3],
                     "rating": bulk_ratings.get(key, ""),
                     "tags": bulk_tags.get(key, []),
                 })
@@ -237,6 +239,7 @@ class ApiHandler:
             )
             raise
 
+        self._app._start_thumbnail_warmup(image_entries)
         self._app._set_load_progress(
             load_id,
             phase="Loaded images",
@@ -450,7 +453,10 @@ class PhotoCullingApp:
     """
 
     THUMB_MAX_SIZE = (400, 400) 
-    THUMB_QUALITY = 85 
+    THUMB_QUALITY = 85
+    METADATA_WORKERS = 4
+    WARMUP_WORKERS = 2
+    WARMUP_LIMIT = 5000
 
     def __init__(self, base_dir: Path, data_dir: Path):
         self.base_dir = base_dir
@@ -460,6 +466,11 @@ class PhotoCullingApp:
         self.db_path = self.data_dir / ".ratings.db"
         self.cache_dir = self.data_dir / ".cache"
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        cpus = os.cpu_count() or 4
+        self._thumb_slots = threading.BoundedSemaphore(max(2, min(8, cpus)))
+        self._thumb_locks = [threading.Lock() for _ in range(64)]
+        self._warm_lock = threading.Lock()
+        self._warm_generation = 0
         self._load_progress_lock = threading.Lock()
         self._load_progress: dict[str, dict] = {}
         self._init_db()
@@ -476,6 +487,11 @@ class PhotoCullingApp:
                 "(path TEXT PRIMARY KEY, date TEXT NOT NULL DEFAULT '', "
                 "time TEXT NOT NULL DEFAULT '', exif TEXT NOT NULL DEFAULT '')"
             )
+            existing_cols = {row[1] for row in con.execute("PRAGMA table_info(image_metadata)")}
+            if "mtime" not in existing_cols:
+                con.execute("ALTER TABLE image_metadata ADD COLUMN mtime REAL")
+            if "size" not in existing_cols:
+                con.execute("ALTER TABLE image_metadata ADD COLUMN size INTEGER")
             con.execute(
                 "CREATE TABLE IF NOT EXISTS tags "
                 "(name TEXT PRIMARY KEY, color TEXT NOT NULL DEFAULT '#58a6ff', "
@@ -509,8 +525,8 @@ class PhotoCullingApp:
 
     def _get_all_image_metadata(self) -> dict:
         with sqlite3.connect(self.db_path) as con:
-            rows = con.execute("SELECT path, date, time, exif FROM image_metadata").fetchall()
-        return {r[0]: (r[1] or "", r[2] or "", r[3] or "") for r in rows}
+            rows = con.execute("SELECT path, date, time, exif, mtime FROM image_metadata").fetchall()
+        return {r[0]: (r[1] or "", r[2] or "", r[3] or "", int(r[4] or 0)) for r in rows}
 
     def _get_all_image_tags(self) -> dict:
         with sqlite3.connect(self.db_path) as con:
@@ -652,69 +668,68 @@ class PhotoCullingApp:
             pass
         return shot_date, shot_time, exif_info
 
-    def _get_db_image_metadata(self, abs_path: Path):
-        """Return (date, time, exif_info) from DB or None if missing."""
-        key = self._rating_key(abs_path)
-        with sqlite3.connect(self.db_path) as con:
-            row = con.execute(
-                "SELECT date, time, exif FROM image_metadata WHERE path = ?",
-                (key,),
-            ).fetchone()
-        if not row:
-            return None
-        return row[0] or "", row[1] or "", row[2] or ""
-
-    def _set_db_image_metadata(self, abs_path: Path, date: str, time: str, exif: str):
-        """Insert or update image metadata row."""
-        key = self._rating_key(abs_path)
-        with sqlite3.connect(self.db_path) as con:
-            con.execute(
-                "INSERT INTO image_metadata (path, date, time, exif) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT(path) DO UPDATE SET "
-                "date = excluded.date, time = excluded.time, exif = excluded.exif",
-                (key, date or "", time or "", exif or ""),
-            )
-
     def _sync_directory_metadata(
         self,
         abs_dir: Path,
         image_entries: list[Path],
         progress_callback=None,
     ):
-        """Ensure metadata rows mirror files in a directory, preserving stored creation dates."""
+        """Keep metadata rows in step with the files of a directory.
+
+        Rows are (re)built only for new files or files whose mtime/size changed, so
+        opening an already scanned folder costs one stat() per image and no image decoding.
+        """
         dir_rel = str(abs_dir.relative_to(self.base_dir)).replace("\\", "/")
         if dir_rel == ".":
             dir_rel = ""
 
         current_keys = {self._rating_key(entry) for entry in image_entries}
+        total_entries = len(image_entries)
         with sqlite3.connect(self.db_path) as con:
-            metadata_rows = [row[0] for row in con.execute("SELECT path FROM image_metadata").fetchall()]
-            existing_keys = set(metadata_rows)
-
-            for db_key in metadata_rows:
+            known = {
+                row[0]: (row[1], row[2])
+                for row in con.execute("SELECT path, mtime, size FROM image_metadata")
+            }
+            for db_key in list(known):
                 normalized_key = str(db_key).replace("\\", "/")
                 parent_dir = normalized_key.rsplit("/", 1)[0] if "/" in normalized_key else ""
                 if parent_dir == dir_rel and db_key not in current_keys:
                     con.execute("DELETE FROM image_metadata WHERE path = ?", (db_key,))
 
-            total_entries = len(image_entries)
+            stale = []
             for index, entry in enumerate(image_entries, start=1):
                 key = self._rating_key(entry)
-                if key in existing_keys:
-                    if progress_callback is not None:
-                        progress_callback(index, total_entries)
+                try:
+                    st = entry.stat()
+                except OSError:
                     continue
-                shot_date, shot_time, exif_info = self._extract_exif_metadata_from_file(entry)
-                if shot_date and shot_time:
-                    created_date, created_time = shot_date, shot_time
-                else:
-                    created_date, created_time = self._file_modified_metadata(entry)
-                con.execute(
-                    "INSERT INTO image_metadata (path, date, time, exif) VALUES (?, ?, ?, ?)",
-                    (key, created_date, created_time, exif_info),
-                )
-                if progress_callback is not None:
+                if known.get(key) != (st.st_mtime, st.st_size):
+                    stale.append((entry, key, st))
+                elif progress_callback is not None and index % 200 == 0:
                     progress_callback(index, total_entries)
+
+            def extract(item):
+                entry, key, st = item
+                shot_date, shot_time, exif_info = self._extract_exif_metadata_from_file(entry)
+                if not (shot_date and shot_time):
+                    modified = datetime.fromtimestamp(st.st_mtime)
+                    shot_date, shot_time = modified.strftime("%Y-%m-%d"), modified.strftime("%H:%M")
+                return key, shot_date, shot_time, exif_info, st.st_mtime, st.st_size
+
+            if stale:
+                with ThreadPoolExecutor(max_workers=self.METADATA_WORKERS) as pool:
+                    for done, row in enumerate(pool.map(extract, stale), start=1):
+                        con.execute(
+                            "INSERT INTO image_metadata (path, date, time, exif, mtime, size) "
+                            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET "
+                            "date = excluded.date, time = excluded.time, exif = excluded.exif, "
+                            "mtime = excluded.mtime, size = excluded.size",
+                            (row[0], row[1], row[2], row[3], row[4], row[5]),
+                        )
+                        if progress_callback is not None and done % 20 == 0:
+                            progress_callback(total_entries - len(stale) + done, total_entries)
+        if progress_callback is not None:
+            progress_callback(total_entries, total_entries)
 
     def _set_load_progress(
         self,
@@ -783,64 +798,78 @@ class PhotoCullingApp:
         for load_id in stale_ids:
             self._load_progress.pop(load_id, None)
 
-    def _get_image_metadata_for_images(self, abs_path: Path):
-        """Return metadata for /images using DB first, then mtime fallback."""
-        db_metadata = self._get_db_image_metadata(abs_path)
-        if db_metadata is not None:
-            return db_metadata
-        fallback_date, fallback_time = self._file_modified_metadata(abs_path)
-        return fallback_date, fallback_time, ""
-
-    def _refresh_image_exif(self, abs_path: Path):
-        """Refresh EXIF info in DB and prefer EXIF shot time, with mtime fallback."""
-        before = self._get_db_image_metadata(abs_path)
-        shot_date, shot_time, latest_exif = self._extract_exif_metadata_from_file(abs_path)
-        if not shot_date or not shot_time:
-            shot_date, shot_time = self._file_modified_metadata(abs_path)
-
-        if before is None:
-            self._set_db_image_metadata(abs_path, shot_date, shot_time, latest_exif)
-            return latest_exif, True
-
-        date, time, old_exif = before
-        changed = (old_exif != latest_exif) or (date != shot_date) or (time != shot_time)
-        if changed:
-            self._set_db_image_metadata(abs_path, shot_date, shot_time, latest_exif)
-        return latest_exif, changed
-
     def _thumb_path(self, abs_path: Path) -> Path:
-        """
-        Return the path where the thumbnail for abs_path should live.
-        Always stores the thumbnail as JPEG, regardless of source format.
-        """
+        """Return where the (always JPEG) thumbnail for abs_path lives in the cache."""
         rel = abs_path.relative_to(self.base_dir)
-        thumb = self.cache_dir / rel
-        thumb = thumb.with_suffix(".jpg")          # force .jpg
-        thumb.parent.mkdir(parents=True, exist_ok=True)
-        return thumb
+        return (self.cache_dir / rel).with_suffix(".jpg")
 
     def _ensure_thumbnail(self, abs_path: Path):
-        """
-        Create a thumbnail if it does not already exist.
-        """
+        """Return the cached thumbnail path, generating or refreshing it when needed."""
         thumb = self._thumb_path(abs_path)
-        if thumb.exists():
+        try:
+            source_mtime = abs_path.stat().st_mtime
+        except OSError:
+            return thumb
+
+        def is_fresh() -> bool:
             try:
-                if thumb.stat().st_mtime >= abs_path.stat().st_mtime:
-                    return thumb
+                return thumb.stat().st_mtime >= source_mtime
+            except OSError:
+                return False
+
+        if is_fresh():
+            return thumb
+
+        # One generator per file at a time (striped locks), and a global cap on concurrent decodes.
+        with self._thumb_locks[hash(thumb) % len(self._thumb_locks)]:
+            if is_fresh():
+                return thumb
+            with self._thumb_slots:
+                self._generate_thumbnail(abs_path, thumb)
+        return thumb
+
+    def _generate_thumbnail(self, abs_path: Path, thumb: Path):
+        tmp = thumb.with_name(f"{thumb.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            thumb.parent.mkdir(parents=True, exist_ok=True)
+            with Image.open(abs_path) as img:
+                # Shrink first: for JPEG this lets the decoder work at reduced scale (DCT scaling).
+                # Rotating afterwards touches ~400px instead of the full-resolution frame.
+                img.thumbnail(self.THUMB_MAX_SIZE, Image.LANCZOS)
+                img = ImageOps.exif_transpose(img)
+                if img.mode not in ("RGB", "L"):
+                    img = img.convert("RGB")
+                img.save(tmp, format="JPEG", quality=self.THUMB_QUALITY)
+            os.replace(tmp, thumb)
+        except Exception as exc:
+            cherrypy.log(f"Thumbnail error for {abs_path}: {exc}")
+            try:
+                tmp.unlink()
             except OSError:
                 pass
 
-        try:
-            with Image.open(abs_path) as img:
-                img = ImageOps.exif_transpose(img)
-                img.thumbnail(self.THUMB_MAX_SIZE, Image.LANCZOS)
-                if img.mode not in ("RGB", "L"):
-                    img = img.convert("RGB")
-                img.save(thumb, format="JPEG", quality=self.THUMB_QUALITY)
-        except Exception as exc:
-            cherrypy.log(f"Thumbnail error for {abs_path}: {exc}")
-        return thumb
+    def _start_thumbnail_warmup(self, image_entries: list[Path]):
+        """Pre-generate missing thumbnails of the folder just opened, in the background.
+
+        Starting a new warm-up (e.g. after switching folder) cancels the previous one.
+        """
+        with self._warm_lock:
+            self._warm_generation += 1
+            generation = self._warm_generation
+        entries = image_entries[: self.WARMUP_LIMIT]
+
+        def job(entry: Path):
+            if self._warm_generation == generation:
+                self._ensure_thumbnail(entry)
+
+        def run():
+            with ThreadPoolExecutor(max_workers=self.WARMUP_WORKERS) as pool:
+                for entry in entries:
+                    if self._warm_generation != generation:
+                        break
+                    pool.submit(job, entry)
+
+        threading.Thread(target=run, name="thumb-warmup", daemon=True).start()
 
     @cherrypy.expose
     def index(self, **kwargs):
@@ -1062,10 +1091,12 @@ class PhotoCullingApp:
         )
 
     @cherrypy.expose
-    def thumb(self, path):
+    def thumb(self, path, v=""):
         """
-        Serve a cached thumbnail, generating it on‑demand.
-        URL: /thumb?path=relative/path/to/file
+        Serve a cached thumbnail, generating it on-demand.
+        URL: /thumb?path=relative/path/to/file&v=<file mtime>
+        The client passes the file's mtime as `v`, so a given URL never changes
+        content and can be cached by the browser indefinitely.
         """
         try:
             abs_path = safe_join(self.base_dir, path)
@@ -1075,22 +1106,22 @@ class PhotoCullingApp:
         if not abs_path.is_file() or not is_image_file(abs_path):
             raise cherrypy.HTTPError(404, "Not Found")
 
-        refreshed_exif, exif_changed = self._refresh_image_exif(abs_path)
-        cherrypy.response.headers["X-Photo-Exif"] = quote(refreshed_exif or "", safe="")
-        cherrypy.response.headers["X-Photo-Exif-Updated"] = "1" if exif_changed else "0"
-
         thumb_path = self._ensure_thumbnail(abs_path)
+        if not thumb_path.is_file():
+            raise cherrypy.HTTPError(404, "Thumbnail unavailable")
 
-        # stream the file directly
-        return cherrypy_static.serve_file(
-            str(thumb_path), disposition="inline"
+        cherrypy.response.headers["Cache-Control"] = (
+            "private, max-age=31536000, immutable" if v else "no-cache"
         )
+        return cherrypy_static.serve_file(str(thumb_path), disposition="inline")
 
 def create_app(base_dir: Path, data_dir: Path) -> cherrypy.Application:
     """
     Helper that creates the CherryPy root app object.
     """
     app = PhotoCullingApp(base_dir, data_dir)
+    # Thumbnail requests can block while images are decoded; keep enough threads free for the API.
+    cherrypy.config.update({"server.thread_pool": 32})
     return app
 
 
