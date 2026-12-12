@@ -286,6 +286,10 @@ body {
 #gallery {
   flex: 1;
   overflow-y: auto;
+  overflow-anchor: none;
+  /* Reserve the scrollbar's width always: the virtual grid computes cell sizes from the grid width,
+     which must not change when the content grows from nothing to a scrollable height. */
+  scrollbar-gutter: stable;
   padding: 8px;
   transition: box-shadow 0.14s ease;
 }
@@ -352,8 +356,6 @@ body[data-keyboard-target="grid"] #gallery {
   border: 1px solid transparent;
   position: relative;
   contain: layout paint style;
-  content-visibility: auto;
-  contain-intrinsic-size: 220px 220px;
 }
 
 .cell.selected {

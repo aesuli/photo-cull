@@ -84,10 +84,7 @@ let keyboardTarget = 'grid';
 let imageLoadRequestId = 0;
 let imageLoadController = null;
 let imageLoadProgressTimer = null;
-let gridRenderEpoch = 0;
 let photoStatsDirty = true;
-let previousSelectedIndexes = new Set();
-let previousActiveIndex = -1;
 let currentDir = '';
 let includeSubdirectories = false;
 let ratingSelector = null;
@@ -138,7 +135,6 @@ const fullPageInfo    = document.getElementById('fullpage-info');
 
 const SORT_SEQUENCE = ['name-asc', 'name-desc', 'datetime-asc', 'datetime-desc', 'rating-asc', 'rating-desc'];
 const SECONDARY_SORT_SEQUENCE = [...SORT_SEQUENCE];
-const LARGE_GRID_CHUNK_THRESHOLD = 800;
 
 const debouncedGroupNameRender = debounce(() => {
   renderGrid();
@@ -209,9 +205,12 @@ function updateSecondarySortButton() {
 }
 
 function getDateTimeValue(item) {
-  if (!item.date || !item.time) return -1;
-  const ts = Date.parse(`${item.date}T${item.time}:00`);
-  return Number.isNaN(ts) ? -1 : ts;
+  // Cached on the item: the comparator runs O(n log n) times and Date.parse is slow.
+  if (item._ts === undefined) {
+    const ts = item.date && item.time ? Date.parse(`${item.date}T${item.time}:00`) : -1;
+    item._ts = Number.isNaN(ts) ? -1 : ts;
+  }
+  return item._ts;
 }
 
 function getRatingValue(item) {
@@ -219,8 +218,10 @@ function getRatingValue(item) {
   return Number.isInteger(n) && n >= 1 && n <= 5 ? n : 0;
 }
 
+const nameCollator = new Intl.Collator(undefined, { sensitivity: 'base' });
+
 function compareByName(a, b) {
-  return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+  return nameCollator.compare(a.name, b.name);
 }
 
 function compareBySortMode(a, b, mode) {
@@ -504,15 +505,11 @@ function setColumns(n) {
   cols = Math.max(1, Math.min(20, n));
   colsInput.value = cols;
   grid.style.setProperty('--cols', cols);
+  relayoutGrid();
 }
 
 function markPhotoStatsDirty() {
   photoStatsDirty = true;
-}
-
-function resetRenderedSelectionState() {
-  previousSelectedIndexes.clear();
-  previousActiveIndex = -1;
 }
 
 let lastStatsScale = 1;
@@ -692,6 +689,8 @@ function buildCell(item, index) {
   const cell = document.createElement('div');
   cell.className = 'cell';
   cell.dataset.index = String(index);
+  if (selectedIndexes.has(index)) cell.classList.add('selected');
+  if (index === activeIndex) cell.classList.add('active');
 
   const img = document.createElement('img');
   img.dataset.src = `/thumb?path=${encodeURIComponent(item.path)}&v=${item.mtime || 0}`;
@@ -749,123 +748,258 @@ function buildCell(item, index) {
   return cell;
 }
 
-function renderGrid() {
-  const renderEpoch = ++gridRenderEpoch;
-  if (imageList.length > LARGE_GRID_CHUNK_THRESHOLD) {
-    void renderGridChunked(imageLoadRequestId, 600, renderEpoch);
-    return;
-  }
+/* ── Virtualized grid ───────────────────────────────────────────
+   Only the rows near the viewport exist in the DOM. A layout pass computes, for every row, its
+   offset and height (cells are square; group separators are full-width rows that break the flow),
+   and padding on #grid stands in for the rows that are not rendered, so the scroll bar and the
+   existing CSS (grid columns, aspect-ratio cells, separators) keep working unchanged. */
+const GRID_GAP = 4;                 // keep in sync with #grid { gap } in app.css
+const GRID_OVERSCAN = 1;            // viewports rendered above and below the visible area
+const GRID_KEEP = 2.5;              // viewports kept before rows are dropped (hysteresis)
 
-  imgObserver.disconnect();
-  resetRenderedSelectionState();
-  grid.innerHTML = '';
-  grid.style.setProperty('--cols', cols);
-  grid.dataset.fitMode = fitMode;
-  updatePhotoStats();
-  setInfoOverlayVisible(infoOverlayVisible);
-  setRatingsOverlayVisible(ratingsOverlayVisible);
+let gridLayout = { rows: [], rowOfIndex: new Int32Array(0), total: 0, width: 0 };
+let renderedRows = { first: 0, last: -1, els: new Map() };   // row number -> [elements]
+const cellEls = new Map();          // image index -> .cell element (rendered cells only)
+let separatorHeight = 0;
+let gridScrollQueued = false;
 
-  if (imageList.length === 0) {
-    if (grid.dataset.loading === 'true') {
-      return;
-    }
-    const msg = document.createElement('p');
-    msg.id = 'empty-msg';
-    msg.textContent = 'No images in this folder.';
-    grid.appendChild(msg);
-    return;
-  }
-
-  const frag = document.createDocumentFragment();
-  const primarySortKind = getPrimarySortKind(sortMode);
-  const showGroupSeparators = groupSeparatorsVisible;
-  let previousGroupKey = null;
-
-  imageList.forEach((item, index) => {
-    const groupInfo = getGroupInfoForItem(item, primarySortKind);
-    const currentGroupKey = groupInfo.key;
-
-    if (showGroupSeparators && currentGroupKey !== previousGroupKey) {
-      const separator = document.createElement('div');
-      separator.className = 'rating-group-separator';
-
-      const label = document.createElement('span');
-      label.className = 'rating-group-label';
-      label.textContent = groupInfo.label;
-
-      separator.appendChild(label);
-      frag.appendChild(separator);
-      previousGroupKey = currentGroupKey;
-    }
-
-    frag.appendChild(buildCell(item, index));
-  });
-  grid.appendChild(frag);
-  updateSelectionStyles();
+function measureSeparatorHeight() {
+  const probe = document.createElement('div');
+  probe.className = 'rating-group-separator';
+  probe.style.visibility = 'hidden';
+  const label = document.createElement('span');
+  label.className = 'rating-group-label';
+  label.textContent = 'Probe';
+  probe.appendChild(label);
+  grid.appendChild(probe);
+  const style = window.getComputedStyle(probe);
+  const height = probe.getBoundingClientRect().height + parseFloat(style.marginTop || '0') + parseFloat(style.marginBottom || '0');
+  probe.remove();
+  return height > 0 ? height : 26;
 }
 
-async function renderGridChunked(requestId, chunkSize = 2000, renderEpoch = 0) {
-  imgObserver.disconnect();
-  resetRenderedSelectionState();
-  grid.innerHTML = '';
-  grid.style.setProperty('--cols', cols);
-  grid.dataset.fitMode = fitMode;
-  updatePhotoStats();
-  setInfoOverlayVisible(infoOverlayVisible);
-  setRatingsOverlayVisible(ratingsOverlayVisible);
-
-  if (imageList.length === 0) {
-    if (grid.dataset.loading === 'true') {
-      return;
-    }
-    const msg = document.createElement('p');
-    msg.id = 'empty-msg';
-    msg.textContent = 'No images in this folder.';
-    grid.appendChild(msg);
-    return;
-  }
-
-  const total = imageList.length;
+function computeGridLayout() {
+  const n = imageList.length;
+  const width = grid.clientWidth || Math.max(0, gallery.clientWidth - 16);
+  // Whole-pixel columns make every row height exactly predictable (fractional widths get rounded
+  // differently by the browser, which would make rendered rows drift from the computed offsets).
+  const cellSize = Math.max(1, Math.floor((width - GRID_GAP * (cols - 1)) / cols));
+  grid.style.gridTemplateColumns = `repeat(${cols}, ${cellSize}px)`;
+  grid.style.justifyContent = 'space-between';
+  const rows = [];
+  const rowOfIndex = new Int32Array(n);
   const primarySortKind = getPrimarySortKind(sortMode);
-  const showGroupSeparators = groupSeparatorsVisible;
+  if (groupSeparatorsVisible && separatorHeight === 0) separatorHeight = measureSeparatorHeight();
+
+  let y = 0;
   let previousGroupKey = null;
-
-  for (let start = 0; start < total; start += chunkSize) {
-    if (requestId !== imageLoadRequestId || (renderEpoch !== 0 && renderEpoch !== gridRenderEpoch)) {
-      return;
-    }
-
-    const end = Math.min(total, start + chunkSize);
-    const frag = document.createDocumentFragment();
-
-    for (let index = start; index < end; index += 1) {
-      const item = imageList[index];
-      const groupInfo = getGroupInfoForItem(item, primarySortKind);
-      const currentGroupKey = groupInfo.key;
-
-      if (showGroupSeparators && currentGroupKey !== previousGroupKey) {
-        const separator = document.createElement('div');
-        separator.className = 'rating-group-separator';
-
-        const label = document.createElement('span');
-        label.className = 'rating-group-label';
-        label.textContent = groupInfo.label;
-
-        separator.appendChild(label);
-        frag.appendChild(separator);
-        previousGroupKey = currentGroupKey;
+  let current = null;
+  for (let i = 0; i < n; i += 1) {
+    if (groupSeparatorsVisible) {
+      const info = getGroupInfoForItem(imageList[i], primarySortKind);
+      if (info.key !== previousGroupKey) {
+        rows.push({ top: y, height: separatorHeight, label: info.label, start: i, count: 0 });
+        y += separatorHeight + GRID_GAP;
+        previousGroupKey = info.key;
+        current = null;
       }
-
-      frag.appendChild(buildCell(item, index));
     }
+    if (current === null || current.count === cols) {
+      current = { top: y, height: cellSize, label: null, start: i, count: 0 };
+      rows.push(current);
+      y += cellSize + GRID_GAP;
+    }
+    current.count += 1;
+    rowOfIndex[i] = rows.length - 1;
+  }
+  gridLayout = { rows, rowOfIndex, total: rows.length ? y - GRID_GAP : 0, width };
+}
 
+function gridTopInGallery() {
+  return grid.getBoundingClientRect().top - gallery.getBoundingClientRect().top + gallery.scrollTop;
+}
+
+function rowAtOffset(offset) {
+  const rows = gridLayout.rows;
+  let lo = 0;
+  let hi = rows.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (rows[mid].top <= offset) lo = mid; else hi = mid - 1;
+  }
+  return lo;
+}
+
+function buildSeparator(label) {
+  const separator = document.createElement('div');
+  separator.className = 'rating-group-separator';
+  const span = document.createElement('span');
+  span.className = 'rating-group-label';
+  span.textContent = label;
+  separator.appendChild(span);
+  return separator;
+}
+
+function createRowElements(rowNumber) {
+  const row = gridLayout.rows[rowNumber];
+  if (row.label !== null) return [buildSeparator(row.label)];
+  const els = [];
+  for (let i = row.start; i < row.start + row.count; i += 1) {
+    const cell = buildCell(imageList[i], i);
+    cellEls.set(i, cell);
+    els.push(cell);
+  }
+  return els;
+}
+
+function removeRenderedRow(rowNumber) {
+  const els = renderedRows.els.get(rowNumber);
+  if (!els) return;
+  const row = gridLayout.rows[rowNumber];
+  els.forEach((el) => {
+    const img = el.querySelector && el.querySelector('img');
+    if (img) {
+      imgObserver.unobserve(img);
+      cancelThumbLoad(img);
+    }
+    el.remove();
+  });
+  if (row && row.label === null) {
+    for (let i = row.start; i < row.start + row.count; i += 1) cellEls.delete(i);
+  }
+  renderedRows.els.delete(rowNumber);
+}
+
+function clearRenderedGrid() {
+  imgObserver.disconnect();
+  grid.textContent = '';
+  cellEls.clear();
+  renderedRows = { first: 0, last: -1, els: new Map() };
+  grid.style.paddingTop = '';
+  grid.style.paddingBottom = '';
+}
+
+function applyGridPadding() {
+  const rows = gridLayout.rows;
+  if (renderedRows.last < renderedRows.first) return;
+  const first = rows[renderedRows.first];
+  const last = rows[renderedRows.last];
+  grid.style.paddingTop = `${first.top}px`;
+  grid.style.paddingBottom = `${Math.max(0, gridLayout.total - (last.top + last.height))}px`;
+}
+
+/** Make the DOM hold the rows around the viewport. `force` rebuilds the window from scratch. */
+function updateGridWindow(force = false) {
+  const rows = gridLayout.rows;
+  if (rows.length === 0) return;
+  const viewHeight = gallery.clientHeight;
+  const viewTop = gallery.scrollTop - gridTopInGallery();
+  const viewBottom = viewTop + viewHeight;
+  const needFirst = rowAtOffset(viewTop - GRID_OVERSCAN * viewHeight);
+  const needLast = rowAtOffset(viewBottom + GRID_OVERSCAN * viewHeight);
+
+  const empty = renderedRows.last < renderedRows.first;
+  if (force || empty || renderedRows.last < needFirst || renderedRows.first > needLast) {
+    clearRenderedGrid();
+    const frag = document.createDocumentFragment();
+    for (let r = needFirst; r <= needLast; r += 1) {
+      const els = createRowElements(r);
+      renderedRows.els.set(r, els);
+      els.forEach((el) => frag.appendChild(el));
+    }
     grid.appendChild(frag);
-    setGridLoadingLabel(`Rendering grid (${end}/${total})`);
-    await nextAnimationFrame();
+    renderedRows.first = needFirst;
+    renderedRows.last = needLast;
+    applyGridPadding();
+    return;
   }
 
-  updateSelectionStyles();
+  let changed = false;
+  if (needFirst < renderedRows.first) {
+    const frag = document.createDocumentFragment();
+    for (let r = needFirst; r < renderedRows.first; r += 1) {
+      const els = createRowElements(r);
+      renderedRows.els.set(r, els);
+      els.forEach((el) => frag.appendChild(el));
+    }
+    grid.insertBefore(frag, grid.firstChild);
+    renderedRows.first = needFirst;
+    changed = true;
+  }
+  if (needLast > renderedRows.last) {
+    const frag = document.createDocumentFragment();
+    for (let r = renderedRows.last + 1; r <= needLast; r += 1) {
+      const els = createRowElements(r);
+      renderedRows.els.set(r, els);
+      els.forEach((el) => frag.appendChild(el));
+    }
+    grid.appendChild(frag);
+    renderedRows.last = needLast;
+    changed = true;
+  }
+
+  const keepFirst = rowAtOffset(viewTop - GRID_KEEP * viewHeight);
+  const keepLast = rowAtOffset(viewBottom + GRID_KEEP * viewHeight);
+  while (renderedRows.first < keepFirst) {
+    removeRenderedRow(renderedRows.first);
+    renderedRows.first += 1;
+    changed = true;
+  }
+  while (renderedRows.last > keepLast) {
+    removeRenderedRow(renderedRows.last);
+    renderedRows.last -= 1;
+    changed = true;
+  }
+  if (changed) applyGridPadding();
 }
+
+function scheduleGridWindowUpdate() {
+  if (gridScrollQueued) return;
+  gridScrollQueued = true;
+  window.requestAnimationFrame(() => {
+    gridScrollQueued = false;
+    updateGridWindow();
+  });
+}
+
+/** Recompute row geometry (columns or width changed) while keeping the same photo at the top. */
+function relayoutGrid() {
+  if (imageList.length === 0 || gridLayout.rows.length === 0) return;
+  const oldRows = gridLayout.rows;
+  const anchorRow = oldRows[rowAtOffset(gallery.scrollTop - gridTopInGallery())];
+  const anchorIndex = anchorRow ? anchorRow.start : 0;
+  computeGridLayout();
+  clearRenderedGrid();
+  // Give the grid its full height first, otherwise the browser clamps the scroll position.
+  grid.style.paddingBottom = `${gridLayout.total}px`;
+  const row = gridLayout.rows[gridLayout.rowOfIndex[anchorIndex]];
+  if (row) gallery.scrollTop = gridTopInGallery() + row.top;
+  updateGridWindow();
+}
+
+function renderGrid() {
+  clearRenderedGrid();
+  grid.style.setProperty('--cols', cols);
+  grid.dataset.fitMode = fitMode;
+  updatePhotoStats();
+  setInfoOverlayVisible(infoOverlayVisible);
+  setRatingsOverlayVisible(ratingsOverlayVisible);
+
+  if (imageList.length === 0) {
+    gridLayout = { rows: [], rowOfIndex: new Int32Array(0), total: 0, width: 0 };
+    if (grid.dataset.loading === 'true') return;
+    const msg = document.createElement('p');
+    msg.id = 'empty-msg';
+    msg.textContent = 'No images in this folder.';
+    grid.appendChild(msg);
+    return;
+  }
+
+  computeGridLayout();
+  updateGridWindow(true);
+}
+
+gallery.addEventListener('scroll', scheduleGridWindowUpdate, { passive: true });
 
 function ratingToStars(rating) {
   const n = Number(rating);
@@ -1073,12 +1207,10 @@ async function setRatingForSelection(rating) {
     markPhotoStatsDirty();
     updatePhotoStats();
 
-    const selectedCells = grid.querySelectorAll('.cell.selected');
-    selectedCells.forEach((cell) => {
-      const index = Number(cell.dataset.index);
+    cellEls.forEach((cell, index) => {
+      if (!selectedIndexes.has(index) || index >= imageList.length) return;
       const ratingNode = cell.querySelector('.cell-info-chip.rating');
-      if (!ratingNode || index < 0 || index >= imageList.length) return;
-      ratingNode.textContent = ratingToStars(imageList[index].rating);
+      if (ratingNode) ratingNode.textContent = ratingToStars(imageList[index].rating);
     });
     updateStaleBadge();
   } catch (error) {
@@ -1186,7 +1318,7 @@ async function setRatingForIndex(imageIndex, rating) {
     markPhotoStatsDirty();
     updatePhotoStats();
 
-    const ratingNode = grid.querySelector(`.cell[data-index="${imageIndex}"] .cell-info-chip.rating`);
+    const ratingNode = cellEls.get(imageIndex)?.querySelector('.cell-info-chip.rating');
     if (ratingNode) {
       ratingNode.textContent = ratingToStars(rating);
     }
@@ -1222,31 +1354,11 @@ function addRangeSelection(fromIndex, toIndex) {
 }
 
 function updateSelectionStyles() {
-  previousSelectedIndexes.forEach((index) => {
-    if (selectedIndexes.has(index)) return;
-    const cell = grid.querySelector(`.cell[data-index="${index}"]`);
-    if (cell) cell.classList.remove('selected');
+  // Only rendered cells exist; cells created later pick up their state in buildCell().
+  cellEls.forEach((cell, index) => {
+    cell.classList.toggle('selected', selectedIndexes.has(index));
+    cell.classList.toggle('active', index === activeIndex);
   });
-
-  selectedIndexes.forEach((index) => {
-    if (previousSelectedIndexes.has(index)) return;
-    const cell = grid.querySelector(`.cell[data-index="${index}"]`);
-    if (cell) cell.classList.add('selected');
-  });
-
-  if (previousActiveIndex !== activeIndex) {
-    if (previousActiveIndex >= 0) {
-      const previousCell = grid.querySelector(`.cell[data-index="${previousActiveIndex}"]`);
-      if (previousCell) previousCell.classList.remove('active');
-    }
-    if (activeIndex >= 0) {
-      const activeCell = grid.querySelector(`.cell[data-index="${activeIndex}"]`);
-      if (activeCell) activeCell.classList.add('active');
-    }
-  }
-
-  previousSelectedIndexes = new Set(selectedIndexes);
-  previousActiveIndex = activeIndex;
 }
 
 function handleCellSelection(index, event) {
@@ -1304,19 +1416,20 @@ function getArrowTargetIndex(key) {
 }
 
 function keepCellVisible(index) {
-  const cell = grid.querySelector(`.cell[data-index="${index}"]`);
-  if (cell) {
-    cell.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    return;
+  const { rows, rowOfIndex } = gridLayout;
+  if (rows.length === 0 || index < 0 || index >= imageList.length) return;
+  const rowNumber = rowOfIndex[index];
+  const row = rows[rowNumber];
+  // When revealing the first row of a group, bring its separator along.
+  const topRowNumber = rowNumber > 0 && rows[rowNumber - 1].label !== null ? rowNumber - 1 : rowNumber;
+  const top = gridTopInGallery() + row.top;
+  const bottom = top + row.height;
+  if (top - GRID_GAP < gallery.scrollTop) {
+    gallery.scrollTop = topRowNumber === 0 ? 0 : Math.max(0, gridTopInGallery() + rows[topRowNumber].top - GRID_GAP);
+  } else if (bottom + GRID_GAP > gallery.scrollTop + gallery.clientHeight) {
+    gallery.scrollTop = bottom + GRID_GAP - gallery.clientHeight;
   }
-
-  // Large redraws may be chunked; retry once on the next frame.
-  window.requestAnimationFrame(() => {
-    const delayedCell = grid.querySelector(`.cell[data-index="${index}"]`);
-    if (delayedCell) {
-      delayedCell.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    }
-  });
+  updateGridWindow();
 }
 
 function setKeyboardTarget(target) {
@@ -1440,7 +1553,7 @@ function closeFullPage() {
     selectedIndexes.add(returnIndex);
     activeIndex = returnIndex;
     anchorIndex = returnIndex;
-    renderGrid();
+    updateSelectionStyles();
     keepCellVisible(returnIndex);
   }
 }
@@ -1625,8 +1738,8 @@ async function loadTags() {
 }
 
 function refreshAllTagChips() {
-  grid.querySelectorAll('.cell').forEach((cell) => {
-    const item = imageList[Number(cell.dataset.index)];
+  cellEls.forEach((cell, index) => {
+    const item = imageList[index];
     const box = cell.querySelector('.cell-tags');
     if (item && box) renderTagChips(box, item.tags);
   });
@@ -2411,16 +2524,9 @@ async function loadImages(dir) {
   }
   if (requestId !== imageLoadRequestId) return;
   setDefaultSelection();
-  if (imageList.length > LARGE_GRID_CHUNK_THRESHOLD) {
-    const renderEpoch = ++gridRenderEpoch;
-    await renderGridChunked(requestId, 600, renderEpoch);
-    if (requestId !== imageLoadRequestId) return;
-    setGridLoading(false);
-  } else {
-    setGridLoading(false);
-    renderGrid();
-  }
+  setGridLoading(false);
   gallery.scrollTop = 0;
+  renderGrid();
 }
 
 /* ── Directory tree ─────────────────────────────────────────── */
@@ -2719,6 +2825,20 @@ fitBtn.addEventListener('click', () => {
   setKeyboardTarget('grid');
 
 })();
+
+// Re-layout the virtual grid when its width changes; just refill the window when only the height does.
+{
+  let lastGridWidth = 0;
+  let lastGalleryHeight = 0;
+  new ResizeObserver(() => {
+    const width = grid.clientWidth;
+    const height = gallery.clientHeight;
+    if (width > 0 && width !== lastGridWidth && lastGridWidth !== 0) relayoutGrid();
+    else if (height !== lastGalleryHeight) updateGridWindow();
+    lastGridWidth = width;
+    lastGalleryHeight = height;
+  }).observe(gallery);
+}
 
 // Use ResizeObserver to efficiently track stats bar width changes
 if (statsBarWrap) {

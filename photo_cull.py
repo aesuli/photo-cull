@@ -151,21 +151,9 @@ class ApiHandler:
         result = []
         include_subdirectories = str(recursive).lower() in {"1", "true", "yes", "on"}
         try:
-            if include_subdirectories:
-                entries = sorted(
-                    (
-                        entry for entry in abs_dir.rglob("*")
-                        if entry.is_file()
-                        and is_image_file(entry.name)
-                        and not any(part.startswith(".") for part in entry.relative_to(abs_dir).parts)
-                    ),
-                    key=lambda p: str(p).lower(),
-                )
-            else:
-                entries = sorted(abs_dir.iterdir(), key=lambda p: p.name.lower())
+            image_entries = self._app._list_images(abs_dir, include_subdirectories)
         except PermissionError:
             return result
-        image_entries = [e for e in entries if e.is_file() and is_image_file(e.name)]
         total_images = len(image_entries)
         self._app._set_load_progress(
             load_id,
@@ -176,23 +164,16 @@ class ApiHandler:
         )
 
         try:
-            metadata_dirs = {}
-            for entry in image_entries:
-                metadata_dirs.setdefault(entry.parent, []).append(entry)
-            metadata_processed = 0
-            for metadata_dir, metadata_entries in metadata_dirs.items():
-                self._app._sync_directory_metadata(
-                    metadata_dir,
-                    metadata_entries,
-                    progress_callback=lambda processed, total: self._app._set_load_progress(
-                        load_id,
-                        phase="Checking metadata",
-                        processed=metadata_processed + processed,
-                        total=total_images,
-                        done=False,
-                    ),
-                )
-                metadata_processed += len(metadata_entries)
+            self._app._sync_metadata(
+                image_entries,
+                progress_callback=lambda processed, total: self._app._set_load_progress(
+                    load_id,
+                    phase="Checking metadata",
+                    processed=processed,
+                    total=total,
+                    done=False,
+                ),
+            )
             self._app._set_load_progress(
                 load_id,
                 phase="Loading images",
@@ -203,16 +184,14 @@ class ApiHandler:
             bulk_ratings = self._app._get_all_ratings()
             bulk_metadata = self._app._get_all_image_metadata()
             bulk_tags = self._app._get_all_image_tags()
-            for index, entry in enumerate(image_entries, start=1):
-                rel_path = str(entry.relative_to(self._app.base_dir)).replace("\\", "/")
-                key = self._app._rating_key(entry)
+            for abs_str, key, name, _rel_dir in image_entries:
                 meta = bulk_metadata.get(key)
                 if meta is None:
-                    fallback_date, fallback_time = self._app._file_modified_metadata(entry)
+                    fallback_date, fallback_time = self._app._file_modified_metadata(Path(abs_str))
                     meta = (fallback_date, fallback_time, "", 0)
                 result.append({
-                    "name": entry.name,
-                    "path": rel_path,
+                    "name": name,
+                    "path": key.replace("\\", "/"),
                     "date": meta[0],
                     "time": meta[1],
                     "exif": meta[2],
@@ -220,14 +199,6 @@ class ApiHandler:
                     "rating": bulk_ratings.get(key, ""),
                     "tags": bulk_tags.get(key, []),
                 })
-                if index % 500 == 0 or index == total_images:
-                    self._app._set_load_progress(
-                        load_id,
-                        phase="Loading images",
-                        processed=index,
-                        total=total_images,
-                        done=False,
-                    )
         except Exception as exc:
             self._app._set_load_progress(
                 load_id,
@@ -668,49 +639,78 @@ class PhotoCullingApp:
             pass
         return shot_date, shot_time, exif_info
 
-    def _sync_directory_metadata(
-        self,
-        abs_dir: Path,
-        image_entries: list[Path],
-        progress_callback=None,
-    ):
-        """Keep metadata rows in step with the files of a directory.
+    def _list_images(self, abs_dir: Path, recursive: bool) -> list:
+        """List image files as sorted (abs_path, key, name, rel_dir) tuples.
 
-        Rows are (re)built only for new files or files whose mtime/size changed, so
-        opening an already scanned folder costs one stat() per image and no image decoding.
+        `key` is the path relative to base_dir (the DB key); `rel_dir` is the containing directory
+        relative to base_dir with "/" separators ("" for the root). Plain string operations keep this
+        fast for tens of thousands of files, where pathlib's per-object overhead dominates.
         """
-        dir_rel = str(abs_dir.relative_to(self.base_dir)).replace("\\", "/")
-        if dir_rel == ".":
-            dir_rel = ""
+        base = str(self.base_dir)
+        found = []
 
-        current_keys = {self._rating_key(entry) for entry in image_entries}
-        total_entries = len(image_entries)
+        def collect(root: str, names):
+            rel_root = os.path.relpath(root, base)
+            if rel_root == ".":
+                prefix, rel_dir = "", ""
+            else:
+                prefix, rel_dir = rel_root + os.sep, rel_root.replace("\\", "/")
+            for name in names:
+                found.append((os.path.join(root, name), prefix + name, name, rel_dir))
+
+        if recursive:
+            for root, dirs, files in os.walk(str(abs_dir)):
+                dirs[:] = [d for d in dirs if not d.startswith(".")]
+                collect(root, [f for f in files if not f.startswith(".") and is_image_file(f)])
+            found.sort(key=lambda e: e[0].lower())
+        else:
+            with os.scandir(abs_dir) as it:
+                names = [e.name for e in it if is_image_file(e.name) and e.is_file()]
+            collect(str(abs_dir), names)
+            found.sort(key=lambda e: e[2].lower())
+        return found
+
+    def _sync_metadata(self, entries: list, progress_callback=None):
+        """Keep metadata rows in step with the given image files (see _list_images).
+
+        Rows are (re)built only for new files or files whose mtime/size changed, so opening an
+        already scanned folder costs one stat() per image and no image decoding. Rows of files that
+        disappeared from the listed directories are removed.
+        """
+        total_entries = len(entries)
+        dir_rels = {entry[3] for entry in entries}
+        current_keys = {entry[1] for entry in entries}
+
         with sqlite3.connect(self.db_path) as con:
             known = {
                 row[0]: (row[1], row[2])
                 for row in con.execute("SELECT path, mtime, size FROM image_metadata")
             }
-            for db_key in list(known):
+            gone = []
+            for db_key in known:
+                if db_key in current_keys:
+                    continue
                 normalized_key = str(db_key).replace("\\", "/")
                 parent_dir = normalized_key.rsplit("/", 1)[0] if "/" in normalized_key else ""
-                if parent_dir == dir_rel and db_key not in current_keys:
-                    con.execute("DELETE FROM image_metadata WHERE path = ?", (db_key,))
+                if parent_dir in dir_rels:
+                    gone.append((db_key,))
+            if gone:
+                con.executemany("DELETE FROM image_metadata WHERE path = ?", gone)
 
             stale = []
-            for index, entry in enumerate(image_entries, start=1):
-                key = self._rating_key(entry)
+            for checked, (abs_str, key, _name, _rel_dir) in enumerate(entries, start=1):
                 try:
-                    st = entry.stat()
+                    st = os.stat(abs_str)
                 except OSError:
                     continue
                 if known.get(key) != (st.st_mtime, st.st_size):
-                    stale.append((entry, key, st))
-                elif progress_callback is not None and index % 200 == 0:
-                    progress_callback(index, total_entries)
+                    stale.append((abs_str, key, st))
+                if progress_callback is not None and checked % 500 == 0:
+                    progress_callback(checked, total_entries)
 
             def extract(item):
-                entry, key, st = item
-                shot_date, shot_time, exif_info = self._extract_exif_metadata_from_file(entry)
+                abs_str, key, st = item
+                shot_date, shot_time, exif_info = self._extract_exif_metadata_from_file(Path(abs_str))
                 if not (shot_date and shot_time):
                     modified = datetime.fromtimestamp(st.st_mtime)
                     shot_date, shot_time = modified.strftime("%Y-%m-%d"), modified.strftime("%H:%M")
@@ -724,12 +724,10 @@ class PhotoCullingApp:
                             "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET "
                             "date = excluded.date, time = excluded.time, exif = excluded.exif, "
                             "mtime = excluded.mtime, size = excluded.size",
-                            (row[0], row[1], row[2], row[3], row[4], row[5]),
+                            row,
                         )
                         if progress_callback is not None and done % 20 == 0:
                             progress_callback(total_entries - len(stale) + done, total_entries)
-        if progress_callback is not None:
-            progress_callback(total_entries, total_entries)
 
     def _set_load_progress(
         self,
@@ -848,7 +846,7 @@ class PhotoCullingApp:
             except OSError:
                 pass
 
-    def _start_thumbnail_warmup(self, image_entries: list[Path]):
+    def _start_thumbnail_warmup(self, image_entries: list):
         """Pre-generate missing thumbnails of the folder just opened, in the background.
 
         Starting a new warm-up (e.g. after switching folder) cancels the previous one.
@@ -856,7 +854,7 @@ class PhotoCullingApp:
         with self._warm_lock:
             self._warm_generation += 1
             generation = self._warm_generation
-        entries = image_entries[: self.WARMUP_LIMIT]
+        entries = [Path(entry[0]) for entry in image_entries[: self.WARMUP_LIMIT]]
 
         def job(entry: Path):
             if self._warm_generation == generation:
