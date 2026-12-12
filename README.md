@@ -159,3 +159,13 @@ Output: `dist/PhotoCull.app`
 © 2026 Andrea Esuli
 
 [BSD 3-Clause License](LICENSE).
+
+## Tests
+
+```
+python tests/run.py                 # backend unit tests + browser tests on synthetic photos
+python tests/run.py zoom viewer     # selected suites (backend, features, viewer, zoom, grid, perf)
+python tests/run.py --large 20000   # grid suite and a timing report with 20,000 images
+```
+
+The browser suites drive headless Edge/Chrome through the DevTools protocol and need Node 22+ (set `BROWSER=<path>` to pick a browser). Test photos are generated in a temporary folder, so nothing in your library is touched.
