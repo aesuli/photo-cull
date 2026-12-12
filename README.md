@@ -17,6 +17,9 @@ Photo Cull provides these core features:
 - Metadata display (date/time and EXIF summary when available).
 - Sorting and grouping tools for faster review.
 - Multi-selection and keyboard-first navigation.
+- Rating and tag filters. The view is *sticky*: rating or tagging never moves or hides images by itself; a "View out of date" badge (or `V`) re-applies filters and sorting on demand.
+- Custom tags (name + color), assignable by shortcut, with a tag filter in the top bar.
+- Fully customizable keyboard shortcuts.
 - Download selected files (single file or ZIP archive).
 
 ### Typical workflow
@@ -34,11 +37,13 @@ In addition to using a mouse/touch on the interface, almost any function in the 
 
 Shortcuts are listed in the help box, which is shown pressing the `?` key or clicking the "?" button in the top bar.
 
+Every shortcut except navigation keys (arrows, Home/End, Tab, Enter, Escape) can be rebound: press `K` or use *Customize shortcuts* in the help box. Bindings and view preferences are stored in the data directory's database, so they follow you across browsers. A shortcut can be bound in a given context (grid or full-page view); assigning a key that is already in use asks for confirmation first. Tags are created in the *Tags* dialog (`M`); each tag gets a "toggle tag" action you can bind to any key in the shortcuts dialog.
+
 ### Data storage
 
 Photo Cull stores app data outside your original photo files:
 
-- `.ratings.db`: SQLite database of ratings.
+- `.ratings.db`: SQLite database of ratings, tags and cached metadata.
 - `.cache/`: generated JPEG thumbnails.
 
 By default, storage location depends on how you launch the app:

@@ -15,6 +15,7 @@ Requirements
 """
 
 import io
+import re
 import sqlite3
 import sys
 import threading
@@ -59,8 +60,9 @@ def safe_join(root: Path, rel_path: str) -> Path:
     Raises ValueError if the resulting path would escape the root.
     """
     # Resolve any '..' and symlinks
+    resolved_root = root.resolve()
     new_path = (root / rel_path).resolve()
-    if not str(new_path).startswith(str(root.resolve())):
+    if not new_path.is_relative_to(resolved_root):
         raise ValueError("Attempted path traversal")
     return new_path
 
@@ -197,25 +199,33 @@ class ApiHandler:
                 total=total_images,
                 done=False,
             )
+            bulk_ratings = self._app._get_all_ratings()
+            bulk_metadata = self._app._get_all_image_metadata()
+            bulk_tags = self._app._get_all_image_tags()
             for index, entry in enumerate(image_entries, start=1):
                 rel_path = str(entry.relative_to(self._app.base_dir)).replace("\\", "/")
-                modified_date, modified_time, exif_info = self._app._get_image_metadata_for_images(entry)
-                rating = self._app._get_rating(entry)
+                key = self._app._rating_key(entry)
+                meta = bulk_metadata.get(key)
+                if meta is None:
+                    fallback_date, fallback_time = self._app._file_modified_metadata(entry)
+                    meta = (fallback_date, fallback_time, "")
                 result.append({
                     "name": entry.name,
                     "path": rel_path,
-                    "date": modified_date,
-                    "time": modified_time,
-                    "exif": exif_info,
-                    "rating": rating,
+                    "date": meta[0],
+                    "time": meta[1],
+                    "exif": meta[2],
+                    "rating": bulk_ratings.get(key, ""),
+                    "tags": bulk_tags.get(key, []),
                 })
-                self._app._set_load_progress(
-                    load_id,
-                    phase="Loading images",
-                    processed=index,
-                    total=total_images,
-                    done=False,
-                )
+                if index % 500 == 0 or index == total_images:
+                    self._app._set_load_progress(
+                        load_id,
+                        phase="Loading images",
+                        processed=index,
+                        total=total_images,
+                        done=False,
+                    )
         except Exception as exc:
             self._app._set_load_progress(
                 load_id,
@@ -277,6 +287,94 @@ class ApiHandler:
             updated += 1
 
         return {"ok": True, "updated": updated, "rating": rating}
+
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
+    def settings(self):
+        """Return all persisted UI settings as {key: string}."""
+        return self._app._get_settings()
+
+    @cherrypy.expose
+    @cherrypy.tools.json_in()
+    @cherrypy.tools.json_out()
+    def settings_save(self):
+        """Persist UI settings. Payload: {"values": {key: string, ...}}."""
+        payload = cherrypy.request.json or {}
+        values = payload.get("values", {})
+        if not isinstance(values, dict) or len(values) > 64:
+            raise cherrypy.HTTPError(400, "Invalid settings")
+        clean = {}
+        for key, value in values.items():
+            if not isinstance(key, str) or not isinstance(value, str):
+                raise cherrypy.HTTPError(400, "Settings must be strings")
+            if not 0 < len(key) <= 64 or len(value) > 65536:
+                raise cherrypy.HTTPError(400, "Setting too large")
+            clean[key] = value
+        self._app._save_settings(clean)
+        return {"ok": True}
+
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
+    def tags(self):
+        """Return all tag definitions: [{name, color}]."""
+        return self._app._list_tags()
+
+    @cherrypy.expose
+    @cherrypy.tools.json_in()
+    @cherrypy.tools.json_out()
+    def tag_save(self):
+        """Create or update a tag. Payload: {name, color, oldName?} (oldName renames)."""
+        payload = cherrypy.request.json or {}
+        name = str(payload.get("name", "")).strip()
+        old_name = str(payload.get("oldName", "") or "").strip()
+        color = str(payload.get("color", "")).strip() or "#58a6ff"
+        if not name or len(name) > 40:
+            raise cherrypy.HTTPError(400, "Tag name must be 1-40 characters")
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+            raise cherrypy.HTTPError(400, "Invalid color")
+        try:
+            self._app._save_tag(name, color, old_name)
+        except ValueError as exc:
+            raise cherrypy.HTTPError(409, str(exc))
+        return {"ok": True, "tags": self._app._list_tags()}
+
+    @cherrypy.expose
+    @cherrypy.tools.json_in()
+    @cherrypy.tools.json_out()
+    def tag_delete(self):
+        """Delete a tag definition and remove it from every image."""
+        payload = cherrypy.request.json or {}
+        name = str(payload.get("name", "")).strip()
+        self._app._delete_tag(name)
+        return {"ok": True, "tags": self._app._list_tags()}
+
+    @cherrypy.expose
+    @cherrypy.tools.json_in()
+    @cherrypy.tools.json_out()
+    def tag_apply(self):
+        """Add or remove a tag on images. Payload: {paths, tag, mode: "add"|"remove"}."""
+        payload = cherrypy.request.json or {}
+        paths = payload.get("paths", [])
+        tag = str(payload.get("tag", "")).strip()
+        mode = str(payload.get("mode", "add"))
+        if mode not in {"add", "remove"}:
+            raise cherrypy.HTTPError(400, "Invalid mode")
+        if not isinstance(paths, list):
+            raise cherrypy.HTTPError(400, "Invalid paths")
+        if not self._app._tag_exists(tag):
+            raise cherrypy.HTTPError(404, "Unknown tag")
+        keys = []
+        for rel_path in paths:
+            if not isinstance(rel_path, str):
+                continue
+            try:
+                abs_path = safe_join(self._app.base_dir, rel_path)
+            except ValueError:
+                continue
+            if abs_path.is_file() and is_image_file(abs_path.name):
+                keys.append(self._app._rating_key(abs_path))
+        self._app._apply_tag(keys, tag, mode == "add")
+        return {"ok": True, "updated": len(keys), "tag": tag, "mode": mode}
 
     @cherrypy.expose
     @cherrypy.tools.json_in()
@@ -378,6 +476,99 @@ class PhotoCullingApp:
                 "(path TEXT PRIMARY KEY, date TEXT NOT NULL DEFAULT '', "
                 "time TEXT NOT NULL DEFAULT '', exif TEXT NOT NULL DEFAULT '')"
             )
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS tags "
+                "(name TEXT PRIMARY KEY, color TEXT NOT NULL DEFAULT '#58a6ff', "
+                "position INTEGER NOT NULL DEFAULT 0)"
+            )
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS image_tags "
+                "(path TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (path, tag))"
+            )
+            con.execute("CREATE INDEX IF NOT EXISTS idx_image_tags_tag ON image_tags (tag)")
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS settings "
+                "(key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+
+    def _get_settings(self) -> dict:
+        with sqlite3.connect(self.db_path) as con:
+            return dict(con.execute("SELECT key, value FROM settings").fetchall())
+
+    def _save_settings(self, values: dict):
+        with sqlite3.connect(self.db_path) as con:
+            con.executemany(
+                "INSERT INTO settings (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                list(values.items()),
+            )
+
+    def _get_all_ratings(self) -> dict:
+        with sqlite3.connect(self.db_path) as con:
+            return dict(con.execute("SELECT path, rating FROM ratings").fetchall())
+
+    def _get_all_image_metadata(self) -> dict:
+        with sqlite3.connect(self.db_path) as con:
+            rows = con.execute("SELECT path, date, time, exif FROM image_metadata").fetchall()
+        return {r[0]: (r[1] or "", r[2] or "", r[3] or "") for r in rows}
+
+    def _get_all_image_tags(self) -> dict:
+        with sqlite3.connect(self.db_path) as con:
+            rows = con.execute(
+                "SELECT it.path, it.tag FROM image_tags it "
+                "JOIN tags t ON t.name = it.tag ORDER BY t.position, t.name"
+            ).fetchall()
+        result: dict[str, list[str]] = {}
+        for path, tag in rows:
+            result.setdefault(path, []).append(tag)
+        return result
+
+    def _list_tags(self) -> list[dict]:
+        with sqlite3.connect(self.db_path) as con:
+            rows = con.execute("SELECT name, color FROM tags ORDER BY position, name").fetchall()
+        return [{"name": n, "color": c} for n, c in rows]
+
+    def _tag_exists(self, name: str) -> bool:
+        with sqlite3.connect(self.db_path) as con:
+            return con.execute("SELECT 1 FROM tags WHERE name = ?", (name,)).fetchone() is not None
+
+    def _save_tag(self, name: str, color: str, old_name: str = ""):
+        with sqlite3.connect(self.db_path) as con:
+            if old_name and old_name != name:
+                if con.execute("SELECT 1 FROM tags WHERE name = ?", (name,)).fetchone():
+                    raise ValueError(f"Tag '{name}' already exists")
+                cur = con.execute(
+                    "UPDATE tags SET name = ?, color = ? WHERE name = ?", (name, color, old_name)
+                )
+                if cur.rowcount:
+                    con.execute("UPDATE image_tags SET tag = ? WHERE tag = ?", (name, old_name))
+                    return
+            exists = con.execute("SELECT 1 FROM tags WHERE name = ?", (name,)).fetchone()
+            if exists:
+                con.execute("UPDATE tags SET color = ? WHERE name = ?", (color, name))
+            else:
+                pos = con.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM tags").fetchone()[0]
+                con.execute(
+                    "INSERT INTO tags (name, color, position) VALUES (?, ?, ?)", (name, color, pos)
+                )
+
+    def _delete_tag(self, name: str):
+        with sqlite3.connect(self.db_path) as con:
+            con.execute("DELETE FROM image_tags WHERE tag = ?", (name,))
+            con.execute("DELETE FROM tags WHERE name = ?", (name,))
+
+    def _apply_tag(self, keys: list[str], tag: str, add: bool):
+        with sqlite3.connect(self.db_path) as con:
+            if add:
+                con.executemany(
+                    "INSERT OR IGNORE INTO image_tags (path, tag) VALUES (?, ?)",
+                    [(k, tag) for k in keys],
+                )
+            else:
+                con.executemany(
+                    "DELETE FROM image_tags WHERE path = ? AND tag = ?",
+                    [(k, tag) for k in keys],
+                )
 
     def _rating_key(self, abs_path: Path) -> str:
         """Return a key relative to the base_dir."""
@@ -691,6 +882,10 @@ class PhotoCullingApp:
             Name Prefix:
             <input type="number" id="group-name-prefix" min="1" max="20" value="1">
         </label>
+        <select id="rating-filter" title="Filter images by rating"></select>
+        <select id="tag-filter" title="Filter images by tag"></select>
+        <button id="stale-badge" class="hidden" title="Filters or sorting no longer match the edited images. Click to refresh the view."></button>
+        <button id="tags-btn" title="Manage tags">Tags</button>
         <button id="theme-toggle" title="Toggle light and dark theme">Theme</button>
                 <button id="download-btn" title="Download selected images (Z)">Download</button>
         <button id="help-toggle" title="Show help and shortcuts">?</button>
@@ -717,6 +912,7 @@ class PhotoCullingApp:
             </div>
             <div class="cell-info-bottom">
                 <span id="fullpage-rating" class="cell-info-chip rating"></span>
+                <span id="fullpage-tags" class="cell-tags"></span>
             </div>
     </div>
         <span id="fullpage-counter" class="cell-info-chip"></span>
@@ -732,38 +928,43 @@ class PhotoCullingApp:
                 <h2 id="help-title">Photo Cull Help</h2>
                 <button id="help-close" title="Close help">Close</button>
             </div>
-            <div id="help-content">
-                <p>Arrow Left/Right/Up/Down : move selection by one cell (with Shift to extend range, with Ctrl to add target).</p>
-                <p>Home : jump to first image.</p>
-                <p>End : jump to last image.</p>
-                <p>Ctrl+A : select all images in current directory.</p>
-                <p>1 : set rating 1 star for selected images.</p>
-                <p>2 : set rating 2 stars for selected images.</p>
-                <p>3 : set rating 3 stars for selected images.</p>
-                <p>4 : set rating 4 stars for selected images.</p>
-                <p>5 : set rating 5 stars for selected images.</p>
-                <p>6 : remove rating from selected images.</p>
-                <p>I : show/hide filename and date-time overlay.</p>
-                <p>R : show/hide ratings overlay.</p>
-                <p>G : show/hide rating group separators.</p>
-                <p>X : show/hide EXIF info.</p>
-                <p>S : cycle primary sort mode.</p>
-                <p>Shift+S : cycle secondary sort mode.</p>
-                <p>Date grouping options: Year/Month/Day/Hour selector appears when main sort is Date.</p>
-                <p>Name grouping option: prefix length (1-20) appears when main sort is Name.</p>
-                <p>F : toggle fit/fill image mode.</p>
-                <p>T : toggle light/dark theme.</p>
-                <p>D : show/hide directories sidebar.</p>
-                <p>A : toggle between the current directory and its subdirectories.</p>
-                <p>Z : download selected image(s) with confirmation.</p>
-                <p>+ : decrease number of columns (larger images).</p>
-                <p>- : increase number of columns (smaller images).</p>
-                <p>? : show/hide this help panel.</p>
-                <p>Space : open/close full-page view of the active photo.</p>
-                <p>Arrow Left/Right (full-page) : navigate to previous/next photo.</p>
-                <p>1-6 (full-page) : rate only the currently shown photo.</p>
-                <p>C (full-page) : show/hide photo counter.</p>
-                <p>Escape : close full-page view or help panel.</p>
+            <div id="help-content"></div>
+            <div id="help-footer">
+                <button id="help-shortcuts-btn" type="button">Customize shortcuts&hellip;</button>
+            </div>
+        </div>
+    </div>
+    <div id="tags-modal" class="dialog-modal hidden" role="dialog" aria-modal="true" aria-labelledby="tags-title">
+        <div class="dialog-panel">
+            <div class="dialog-head">
+                <h2 id="tags-title">Tags</h2>
+                <button id="tags-close" type="button">Close</button>
+            </div>
+            <div class="dialog-body">
+                <div id="tags-list"></div>
+                <form id="tag-add-form">
+                    <input id="tag-add-color" type="color" value="#58a6ff" title="Tag color">
+                    <input id="tag-add-name" type="text" maxlength="40" placeholder="New tag name" autocomplete="off">
+                    <button type="submit">Add</button>
+                </form>
+                <p id="tags-error" class="dialog-error"></p>
+                <p class="dialog-hint">Click a tag's key button to assign a shortcut that toggles it on the selected images.</p>
+            </div>
+        </div>
+    </div>
+    <div id="shortcuts-modal" class="dialog-modal hidden" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
+        <div class="dialog-panel">
+            <div class="dialog-head">
+                <h2 id="shortcuts-title">Keyboard shortcuts</h2>
+                <span>
+                    <button id="shortcuts-reset" type="button">Reset all</button>
+                    <button id="shortcuts-close" type="button">Close</button>
+                </span>
+            </div>
+            <div class="dialog-body">
+                <p class="dialog-hint">Click a shortcut, then press the new key combination. Escape cancels, Backspace/Delete unbinds.</p>
+                <div id="shortcuts-list"></div>
+                <p id="shortcuts-error" class="dialog-error"></p>
             </div>
         </div>
     </div>

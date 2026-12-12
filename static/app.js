@@ -9,8 +9,62 @@ function debounce(func, wait) {
   };
 }
 
+/* ── Preferences (stored server-side in the data dir's DB) ───── */
+const PREF_KEYS = [
+  'showInfoOverlay', 'showRatingsOverlay', 'showExifOverlay', 'showGroupSeparators',
+  'dateGroupingInterval', 'nameGroupingPrefixLength', 'includeSubdirectories',
+  'fitMode', 'theme', 'keyBindings',
+];
+let prefs = {};
+let pendingPrefs = {};
+let prefsFlushTimer = null;
+
+function prefGet(key) {
+  return Object.prototype.hasOwnProperty.call(prefs, key) ? prefs[key] : null;
+}
+
+function flushPrefs() {
+  prefsFlushTimer = null;
+  const values = pendingPrefs;
+  pendingPrefs = {};
+  if (Object.keys(values).length === 0) return;
+  fetch('/api/settings_save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ values }),
+    keepalive: true,
+  }).catch((error) => console.error('Failed to save settings:', error));
+}
+
+function prefSet(key, value) {
+  prefs[key] = String(value);
+  pendingPrefs[key] = String(value);
+  if (prefsFlushTimer === null) prefsFlushTimer = window.setTimeout(flushPrefs, 300);
+}
+
+async function loadPrefs() {
+  try {
+    const res = await fetch('/api/settings');
+    if (res.ok) prefs = await res.json();
+  } catch (error) {
+    console.error('Failed to load settings:', error);
+  }
+  // One-time migration of values saved by older versions in this browser.
+  for (const key of PREF_KEYS) {
+    if (prefGet(key) !== null) continue;
+    const legacy = window.localStorage.getItem(key);
+    if (legacy !== null) prefSet(key, legacy);
+  }
+}
+
+window.addEventListener('pagehide', flushPrefs);
+
 /* ── State ──────────────────────────────────────────────────── */
-let imageList  = [];   // [{name, path}, …]
+let allImages  = [];   // everything returned by the server for the current folder
+let imageList  = [];   // allImages after the tag filter, sorted: [{name, path, date, time, exif, rating, tags}, …]
+let tagDefs    = [];   // [{name, color}]
+let tagFilter  = '';   // '' = all, '__none__' = untagged, otherwise a tag name
+let ratingFilter = ''; // '' = any, 'none', 'eq:N', 'gte:N'
 let cols       = 4;
 let fitMode    = 'fill';
 let infoOverlayVisible = false;
@@ -272,7 +326,7 @@ function setInfoOverlayVisible(visible) {
 }
 
 function initInfoOverlay() {
-  const saved = localStorage.getItem('showInfoOverlay');
+  const saved = prefGet('showInfoOverlay');
   setInfoOverlayVisible(saved === 'true');
 }
 
@@ -306,12 +360,12 @@ function setIncludeSubdirectories(visible) {
 
 function toggleDirectoryScope() {
   setIncludeSubdirectories(!includeSubdirectories);
-  localStorage.setItem('includeSubdirectories', includeSubdirectories ? 'true' : 'false');
+  prefSet('includeSubdirectories', includeSubdirectories ? 'true' : 'false');
   loadImages(currentDir);
 }
 
 function initGroupSeparators() {
-  const saved = localStorage.getItem('showGroupSeparators');
+  const saved = prefGet('showGroupSeparators');
   setGroupSeparatorsVisible(saved !== 'false');
 }
 
@@ -324,30 +378,6 @@ function getPrimarySortKind(mode) {
 
 function sortModeUsesRating(mode) {
   return typeof mode === 'string' && mode.startsWith('rating-');
-}
-
-function shouldResortAfterRatingChange() {
-  return sortModeUsesRating(sortMode) || sortModeUsesRating(secondarySortMode);
-}
-
-function resortAndRefreshAfterRatingChange(fullPagePath = '') {
-  const selectedPaths = new Set(getSelectedPaths());
-  const activePath = activeIndex >= 0 && activeIndex < imageList.length ? imageList[activeIndex].path : '';
-  const anchorPath = anchorIndex >= 0 && anchorIndex < imageList.length ? imageList[anchorIndex].path : '';
-
-  applyCurrentSort();
-  remapSelectionByPaths(selectedPaths, activePath, anchorPath);
-
-  if (fullPagePath && !fullPageEl.classList.contains('hidden')) {
-    fullPageIndex = imageList.findIndex((item) => item.path === fullPagePath);
-  }
-
-  renderGrid();
-  if (activeIndex !== -1) keepCellVisible(activeIndex);
-
-  if (fullPagePath && fullPageIndex >= 0 && !fullPageEl.classList.contains('hidden')) {
-    updateFullPageBar();
-  }
 }
 
 function setDateGroupingInterval(interval) {
@@ -378,8 +408,8 @@ function updateGroupingOptionControls() {
 }
 
 function initGroupingOptions() {
-  setDateGroupingInterval(localStorage.getItem('dateGroupingInterval') || 'day');
-  setNameGroupingPrefixLength(localStorage.getItem('nameGroupingPrefixLength') || '1');
+  setDateGroupingInterval(prefGet('dateGroupingInterval') || 'day');
+  setNameGroupingPrefixLength(prefGet('nameGroupingPrefixLength') || '1');
   updateGroupingOptionControls();
 }
 
@@ -393,12 +423,12 @@ function applyFullPageOverlayVisibility() {
 }
 
 function initRatingsOverlay() {
-  const saved = localStorage.getItem('showRatingsOverlay');
+  const saved = prefGet('showRatingsOverlay');
   setRatingsOverlayVisible(saved === 'true');
 }
 
 function initExifOverlay() {
-  const saved = localStorage.getItem('showExifOverlay');
+  const saved = prefGet('showExifOverlay');
   setExifOverlayVisible(saved !== 'false');
 }
 
@@ -409,7 +439,7 @@ function setFitMode(mode) {
 }
 
 function initFitMode() {
-  const savedMode = localStorage.getItem('fitMode');
+  const savedMode = prefGet('fitMode');
   setFitMode(savedMode || 'fill');
 }
 
@@ -419,7 +449,7 @@ function applyTheme(theme) {
 }
 
 function initTheme() {
-  const savedTheme = localStorage.getItem('theme');
+  const savedTheme = prefGet('theme');
   const systemDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
   const theme = savedTheme || (systemDark ? 'dark' : 'light');
   applyTheme(theme);
@@ -698,6 +728,78 @@ async function pollImageLoadProgress(loadId, requestId) {
   }, 250);
 }
 
+function renderTagChips(container, tagNames) {
+  container.textContent = '';
+  for (const name of tagNames || []) {
+    const def = tagDefs.find((t) => t.name === name);
+    const chip = document.createElement('span');
+    chip.className = 'tag-chip';
+    chip.textContent = name;
+    chip.style.setProperty('--tag-color', def ? def.color : '#888888');
+    container.appendChild(chip);
+  }
+}
+
+function buildCell(item, index) {
+  const cell = document.createElement('div');
+  cell.className = 'cell';
+  cell.dataset.index = String(index);
+
+  const img = document.createElement('img');
+  img.dataset.src = `/thumb?path=${encodeURIComponent(item.path)}`;
+  img.dataset.path = item.path;
+  img.alt = item.name;
+  img.classList.add('lazy');
+
+  const info = document.createElement('div');
+  info.className = 'cell-info';
+
+  const top = document.createElement('div');
+  top.className = 'cell-info-top';
+
+  const name = document.createElement('span');
+  name.className = 'cell-info-chip name';
+  name.textContent = item.name;
+
+  const datetime = document.createElement('span');
+  datetime.className = 'cell-info-chip datetime';
+  datetime.textContent = item.date && item.time ? `${item.date} ${item.time}` : item.date || item.time || '';
+
+  const exif = document.createElement('span');
+  exif.className = 'cell-info-chip exif';
+  exif.textContent = item.exif || 'no exif info';
+
+  const meta = document.createElement('span');
+  meta.className = 'cell-info-meta';
+  meta.appendChild(datetime);
+  meta.appendChild(exif);
+
+  top.appendChild(name);
+  top.appendChild(meta);
+
+  const bottom = document.createElement('div');
+  bottom.className = 'cell-info-bottom';
+
+  const stars = document.createElement('span');
+  stars.className = 'cell-info-chip rating';
+  stars.textContent = ratingToStars(item.rating);
+  stars.style.cursor = 'pointer';
+
+  const tagBox = document.createElement('span');
+  tagBox.className = 'cell-tags';
+  renderTagChips(tagBox, item.tags);
+
+  bottom.appendChild(stars);
+  bottom.appendChild(tagBox);
+  info.appendChild(top);
+  info.appendChild(bottom);
+
+  cell.appendChild(img);
+  cell.appendChild(info);
+  imgObserver.observe(img);
+  return cell;
+}
+
 function renderGrid() {
   const renderEpoch = ++gridRenderEpoch;
   if (imageList.length > LARGE_GRID_CHUNK_THRESHOLD) {
@@ -747,58 +849,7 @@ function renderGrid() {
       previousGroupKey = currentGroupKey;
     }
 
-    const cell = document.createElement('div');
-    cell.className = 'cell';
-    cell.dataset.index = String(index);
-
-    const img = document.createElement('img');
-    img.dataset.src = `/thumb?path=${encodeURIComponent(item.path)}`;
-    img.dataset.path = item.path;
-    img.alt = item.name;
-    img.classList.add('lazy');
-
-    const info = document.createElement('div');
-    info.className = 'cell-info';
-
-    const top = document.createElement('div');
-    top.className = 'cell-info-top';
-
-    const name = document.createElement('span');
-    name.className = 'cell-info-chip name';
-    name.textContent = item.name;
-
-    const datetime = document.createElement('span');
-    datetime.className = 'cell-info-chip datetime';
-    datetime.textContent = item.date && item.time ? `${item.date} ${item.time}` : item.date || item.time || '';
-
-    const exif = document.createElement('span');
-    exif.className = 'cell-info-chip exif';
-    exif.textContent = item.exif || 'no exif info';
-
-    const meta = document.createElement('span');
-    meta.className = 'cell-info-meta';
-    meta.appendChild(datetime);
-    meta.appendChild(exif);
-
-    top.appendChild(name);
-    top.appendChild(meta);
-
-    const bottom = document.createElement('div');
-    bottom.className = 'cell-info-bottom';
-
-    const stars = document.createElement('span');
-    stars.className = 'cell-info-chip rating';
-    stars.textContent = ratingToStars(item.rating);
-    stars.style.cursor = 'pointer';
-
-    bottom.appendChild(stars);
-    info.appendChild(top);
-    info.appendChild(bottom);
-
-    cell.appendChild(img);
-    cell.appendChild(info);
-    frag.appendChild(cell);
-    imgObserver.observe(img);
+    frag.appendChild(buildCell(item, index));
   });
   grid.appendChild(frag);
   updateSelectionStyles();
@@ -856,58 +907,7 @@ async function renderGridChunked(requestId, chunkSize = 2000, renderEpoch = 0) {
         previousGroupKey = currentGroupKey;
       }
 
-      const cell = document.createElement('div');
-      cell.className = 'cell';
-      cell.dataset.index = String(index);
-
-      const img = document.createElement('img');
-      img.dataset.src = `/thumb?path=${encodeURIComponent(item.path)}`;
-      img.dataset.path = item.path;
-      img.alt = item.name;
-      img.classList.add('lazy');
-
-      const info = document.createElement('div');
-      info.className = 'cell-info';
-
-      const top = document.createElement('div');
-      top.className = 'cell-info-top';
-
-      const name = document.createElement('span');
-      name.className = 'cell-info-chip name';
-      name.textContent = item.name;
-
-      const datetime = document.createElement('span');
-      datetime.className = 'cell-info-chip datetime';
-      datetime.textContent = item.date && item.time ? `${item.date} ${item.time}` : item.date || item.time || '';
-
-      const exif = document.createElement('span');
-      exif.className = 'cell-info-chip exif';
-      exif.textContent = item.exif || 'no exif info';
-
-      const meta = document.createElement('span');
-      meta.className = 'cell-info-meta';
-      meta.appendChild(datetime);
-      meta.appendChild(exif);
-
-      top.appendChild(name);
-      top.appendChild(meta);
-
-      const bottom = document.createElement('div');
-      bottom.className = 'cell-info-bottom';
-
-      const stars = document.createElement('span');
-      stars.className = 'cell-info-chip rating';
-      stars.textContent = ratingToStars(item.rating);
-      stars.style.cursor = 'pointer';
-
-      bottom.appendChild(stars);
-      info.appendChild(top);
-      info.appendChild(bottom);
-
-      cell.appendChild(img);
-      cell.appendChild(info);
-      frag.appendChild(cell);
-      imgObserver.observe(img);
+      frag.appendChild(buildCell(item, index));
     }
 
     grid.appendChild(frag);
@@ -1124,11 +1124,6 @@ async function setRatingForSelection(rating) {
     markPhotoStatsDirty();
     updatePhotoStats();
 
-    if (shouldResortAfterRatingChange()) {
-      resortAndRefreshAfterRatingChange();
-      return;
-    }
-
     const selectedCells = grid.querySelectorAll('.cell.selected');
     selectedCells.forEach((cell) => {
       const index = Number(cell.dataset.index);
@@ -1136,6 +1131,7 @@ async function setRatingForSelection(rating) {
       if (!ratingNode || index < 0 || index >= imageList.length) return;
       ratingNode.textContent = ratingToStars(imageList[index].rating);
     });
+    updateStaleBadge();
   } catch (error) {
     console.error('Failed to set rating:', error);
   }
@@ -1241,11 +1237,6 @@ async function setRatingForIndex(imageIndex, rating) {
     markPhotoStatsDirty();
     updatePhotoStats();
 
-    if (shouldResortAfterRatingChange()) {
-      resortAndRefreshAfterRatingChange(item.path);
-      return;
-    }
-
     const ratingNode = grid.querySelector(`.cell[data-index="${imageIndex}"] .cell-info-chip.rating`);
     if (ratingNode) {
       ratingNode.textContent = ratingToStars(rating);
@@ -1254,6 +1245,7 @@ async function setRatingForIndex(imageIndex, rating) {
     if (fullPageIndex === imageIndex) {
       fullPageRating.textContent = ratingToStars(rating);
     }
+    updateStaleBadge();
   } catch (error) {
     console.error('Failed to set rating for image:', error);
   }
@@ -1473,6 +1465,7 @@ function updateFullPageBar() {
   fullPageDateTime.textContent = item.date && item.time ? `${item.date} ${item.time}` : item.date || item.time || '';
   fullPageExif.textContent = item.exif || 'no exif info';
   fullPageRating.textContent = ratingToStars(item.rating);
+  renderTagChips(fullPageTags, item.tags);
   fullPageCounter.textContent = `${fullPageIndex + 1} / ${imageList.length}`;
 }
 
@@ -1530,11 +1523,11 @@ function isDownloadModalOpen() {
 }
 
 document.addEventListener('keydown', (event) => {
-  if (isDownloadModalOpen()) return;
+  if (isDownloadModalOpen() || isDialogOpen() || shortcutCapture) return;
 
   const keys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'];
   if (!keys.includes(event.key)) return;
-  if (event.target && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA')) return;
+  if (event.target && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA' || event.target.tagName === 'SELECT')) return;
   if (event.altKey) return;
 
   // In full-page view only Left/Right navigate; other keys fall through to grid
@@ -1577,8 +1570,699 @@ document.addEventListener('keydown', (event) => {
   keepCellVisible(nextIndex);
 });
 
+/* ── Tags ───────────────────────────────────────────────────── */
+const tagFilterSelect = document.getElementById('tag-filter');
+const tagsBtn         = document.getElementById('tags-btn');
+const tagsModal       = document.getElementById('tags-modal');
+const tagsList        = document.getElementById('tags-list');
+const tagsError       = document.getElementById('tags-error');
+const tagAddForm      = document.getElementById('tag-add-form');
+const tagAddName      = document.getElementById('tag-add-name');
+const tagAddColor     = document.getElementById('tag-add-color');
+const fullPageTags    = document.getElementById('fullpage-tags');
+
+const NO_TAG_FILTER = '__none__';
+const staleBadge = document.getElementById('stale-badge');
+const ratingFilterSelect = document.getElementById('rating-filter');
+
+function matchesTagFilter(item) {
+  if (!tagFilter) return true;
+  if (tagFilter === NO_TAG_FILTER) return !(item.tags && item.tags.length);
+  return (item.tags || []).includes(tagFilter);
+}
+
+function matchesRatingFilter(item) {
+  if (!ratingFilter) return true;
+  const value = getRatingValue(item);
+  if (ratingFilter === 'none') return value === 0;
+  const [op, n] = ratingFilter.split(':');
+  return op === 'eq' ? value === Number(n) : value >= Number(n);
+}
+
+function filterImages(list) {
+  if (!tagFilter && !ratingFilter) return list.slice();
+  return list.filter((item) => matchesTagFilter(item) && matchesRatingFilter(item));
+}
+
+/* The view (filter + sort) is "sticky": edits never move or hide images by themselves.
+   When an edit makes the view out of date, a badge offers an explicit refresh. */
+function isViewStale() {
+  const visible = new Set(imageList);
+  const expected = filterImages(allImages);
+  if (expected.length !== visible.size || expected.some((item) => !visible.has(item))) return true;
+  if (sortModeUsesRating(sortMode) || sortModeUsesRating(secondarySortMode)) {
+    for (let i = 1; i < imageList.length; i += 1) {
+      const a = imageList[i - 1];
+      const b = imageList[i];
+      const primary = compareBySortMode(a, b, sortMode);
+      if (primary > 0) return true;
+      if (primary === 0) {
+        const secondary = compareBySortMode(a, b, secondarySortMode);
+        if (secondary > 0 || (secondary === 0 && compareByName(a, b) > 0)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function updateStaleBadge() {
+  const stale = isViewStale();
+  staleBadge.classList.toggle('hidden', !stale);
+  if (stale) {
+    const combo = formatCombo(bindingFor(actionById('refresh-view')));
+    staleBadge.textContent = `↻ View out of date – refresh${combo ? ` (${combo})` : ''}`;
+  }
+}
+
+function refreshView() {
+  const selectedPaths = new Set(getSelectedPaths());
+  const activePath = activeIndex >= 0 && activeIndex < imageList.length ? imageList[activeIndex].path : '';
+  const anchorPath = anchorIndex >= 0 && anchorIndex < imageList.length ? imageList[anchorIndex].path : '';
+  imageList = filterImages(allImages);
+  applyCurrentSort();
+  remapSelectionByPaths(selectedPaths, activePath, anchorPath);
+  markPhotoStatsDirty();
+  renderGrid();
+  updateStaleBadge();
+  if (activeIndex !== -1) keepCellVisible(activeIndex);
+}
+
+function refreshTagFilterOptions() {
+  if (tagFilter && tagFilter !== NO_TAG_FILTER && !tagDefs.some((t) => t.name === tagFilter)) {
+    tagFilter = '';
+  }
+  tagFilterSelect.textContent = '';
+  const add = (value, label) => {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = label;
+    tagFilterSelect.appendChild(opt);
+  };
+  add('', 'All images');
+  add(NO_TAG_FILTER, 'Untagged');
+  tagDefs.forEach((t) => add(t.name, `Tag: ${t.name}`));
+  tagFilterSelect.value = tagFilter;
+}
+
+async function loadTags() {
+  try {
+    const res = await fetch('/api/tags');
+    if (res.ok) tagDefs = await res.json();
+  } catch (error) {
+    console.error('Failed to load tags:', error);
+  }
+  refreshTagFilterOptions();
+  rebuildKeyIndex();   // tag actions only exist once the tags are known
+}
+
+function refreshAllTagChips() {
+  grid.querySelectorAll('.cell').forEach((cell) => {
+    const item = imageList[Number(cell.dataset.index)];
+    const box = cell.querySelector('.cell-tags');
+    if (item && box) renderTagChips(box, item.tags);
+  });
+  if (fullPageIndex >= 0 && fullPageIndex < imageList.length) {
+    renderTagChips(fullPageTags, imageList[fullPageIndex].tags);
+  }
+}
+
+async function postJson(url, body) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let message = res.statusText;
+    try {
+      const m = (await res.text()).match(/<p>([^<]*)<\/p>/);
+      if (m && m[1]) message = m[1];
+    } catch (_) { /* ignore */ }
+    throw new Error(message);
+  }
+  return res.json();
+}
+
+async function toggleTagOnTargets(name) {
+  if (!tagDefs.some((t) => t.name === name)) return;
+  const indexes = fullPageIndex >= 0 ? [fullPageIndex] : [...selectedIndexes];
+  const items = indexes.map((i) => imageList[i]).filter(Boolean);
+  if (items.length === 0) return;
+
+  const mode = items.every((item) => (item.tags || []).includes(name)) ? 'remove' : 'add';
+  try {
+    await postJson('/api/tag_apply', { paths: items.map((i) => i.path), tag: name, mode });
+  } catch (error) {
+    console.error('Failed to apply tag:', error);
+    return;
+  }
+  const order = (tag) => tagDefs.findIndex((t) => t.name === tag);
+  for (const item of items) {
+    const set = new Set(item.tags || []);
+    if (mode === 'add') set.add(name); else set.delete(name);
+    item.tags = [...set].sort((a, b) => order(a) - order(b));
+  }
+  refreshAllTagChips();
+  updateStaleBadge();
+}
+
+function renameTagLocally(oldName, newName) {
+  for (const item of allImages) {
+    if (item.tags && item.tags.includes(oldName)) {
+      item.tags = item.tags.map((t) => (t === oldName ? newName : t));
+    }
+  }
+  if (tagFilter === oldName) tagFilter = newName;
+  const oldId = `tag:${oldName}`;
+  if (Object.prototype.hasOwnProperty.call(userBindings, oldId)) {
+    userBindings[`tag:${newName}`] = userBindings[oldId];
+    delete userBindings[oldId];
+    saveBindings();
+  }
+}
+
+async function saveTag(name, color, oldName = '') {
+  tagsError.textContent = '';
+  try {
+    const data = await postJson('/api/tag_save', { name, color, oldName });
+    tagDefs = data.tags;
+    if (oldName && oldName !== name) renameTagLocally(oldName, name);
+    refreshTagFilterOptions();
+    refreshAllTagChips();
+    rebuildKeyIndex();
+    renderTagsDialog();
+    return true;
+  } catch (error) {
+    tagsError.textContent = error.message;
+    renderTagsDialog();
+    return false;
+  }
+}
+
+async function deleteTag(name) {
+  if (!window.confirm(`Delete tag "${name}"? It will be removed from all images.`)) return;
+  try {
+    const data = await postJson('/api/tag_delete', { name });
+    tagDefs = data.tags;
+  } catch (error) {
+    tagsError.textContent = error.message;
+    return;
+  }
+  for (const item of allImages) {
+    if (item.tags) item.tags = item.tags.filter((t) => t !== name);
+  }
+  delete userBindings[`tag:${name}`];
+  saveBindings();
+  const filterWasDeleted = tagFilter === name;
+  refreshTagFilterOptions();
+  rebuildKeyIndex();
+  renderTagsDialog();
+  if (filterWasDeleted) refreshView(); else { refreshAllTagChips(); updateStaleBadge(); }
+}
+
+function renderTagsDialog() {
+  tagsList.textContent = '';
+  if (tagDefs.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'dialog-hint';
+    empty.textContent = 'No tags yet. Add one below.';
+    tagsList.appendChild(empty);
+  }
+  for (const tag of tagDefs) {
+    const row = document.createElement('div');
+    row.className = 'tag-row';
+
+    const color = document.createElement('input');
+    color.type = 'color';
+    color.value = tag.color;
+    color.addEventListener('change', () => saveTag(tag.name, color.value));
+
+    const name = document.createElement('input');
+    name.type = 'text';
+    name.maxLength = 40;
+    name.value = tag.name;
+    const commitRename = () => {
+      const next = name.value.trim();
+      if (next && next !== tag.name) saveTag(next, color.value, tag.name);
+      else name.value = tag.name;
+    };
+    name.addEventListener('change', commitRename);
+    name.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); name.blur(); }
+    });
+
+    const keyBtn = createBindingButton(actionById(`tag:${tag.name}`));
+
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = 'Delete';
+    del.addEventListener('click', () => deleteTag(tag.name));
+
+    row.append(color, name, keyBtn, del);
+    tagsList.appendChild(row);
+  }
+}
+
+function openTagsDialog() {
+  setHelpVisible(false);
+  shortcutCapture = null;
+  tagsError.textContent = '';
+  renderTagsDialog();
+  tagsModal.classList.remove('hidden');
+  tagAddName.focus();
+}
+
+function closeTagsDialog() {
+  shortcutCapture = null;
+  tagsModal.classList.add('hidden');
+}
+
+tagsBtn.addEventListener('click', openTagsDialog);
+document.getElementById('tags-close').addEventListener('click', closeTagsDialog);
+tagsModal.addEventListener('click', (e) => { if (e.target === tagsModal) closeTagsDialog(); });
+tagFilterSelect.addEventListener('change', () => {
+  tagFilter = tagFilterSelect.value;
+  tagFilterSelect.blur();
+  refreshView();
+});
+staleBadge.addEventListener('click', () => { if (fullPageIndex < 0) refreshView(); });
+ratingFilterSelect.addEventListener('change', () => {
+  ratingFilter = ratingFilterSelect.value;
+  ratingFilterSelect.blur();
+  refreshView();
+});
+(function initRatingFilterOptions() {
+  const opts = [['', 'Any rating'], ['none', 'Unrated'], ['eq:1', '⭐ only'], ['eq:2', '⭐⭐ only'], ['eq:3', '⭐⭐⭐ only'],
+    ['eq:4', '⭐⭐⭐⭐ only'], ['eq:5', '⭐⭐⭐⭐⭐ only'], ['gte:2', '2+ stars'], ['gte:3', '3+ stars'], ['gte:4', '4+ stars']];
+  for (const [value, label] of opts) {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = label;
+    ratingFilterSelect.appendChild(opt);
+  }
+})();
+
+tagAddForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = tagAddName.value.trim();
+  if (!name) return;
+  if (await saveTag(name, tagAddColor.value)) {
+    tagAddName.value = '';
+    tagAddName.focus();
+  }
+});
+
+/* ── Shortcuts: action registry + customizable key bindings ─── */
+const shortcutsModal = document.getElementById('shortcuts-modal');
+const shortcutsList  = document.getElementById('shortcuts-list');
+const shortcutsError = document.getElementById('shortcuts-error');
+const helpContent    = document.getElementById('help-content');
+
+// Keys that keep a fixed meaning and cannot be rebound.
+const RESERVED_KEYS = new Set(['Escape', 'Tab', 'Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']);
+
+// Combos the browser handles before (or regardless of) the page; binding them would not work reliably.
+const BROWSER_RESERVED = new Set([
+  'Ctrl+w', 'Ctrl+t', 'Ctrl+n', 'Ctrl+q', 'Ctrl+l', 'Ctrl+r', 'Ctrl+Tab', 'Ctrl+Shift+n', 'Ctrl+Shift+t',
+  'Ctrl+Shift+w', 'Ctrl+Shift+r', 'Ctrl+Shift+i', 'Ctrl+Shift+j', 'Alt+F4', 'F1', 'F3', 'F5', 'F6', 'F11', 'F12',
+]);
+
+function persistToggle(key, getValue) {
+  prefSet(key, getValue() ? 'true' : 'false');
+}
+
+const ACTIONS = [
+  { id: 'viewer-toggle', group: 'Navigation', label: 'Open/close full-page view of the active photo', defaultKey: 'Space',
+    run: () => { if (fullPageIndex >= 0) closeFullPage(); else if (activeIndex >= 0) openFullPage(activeIndex); } },
+  { id: 'select-all', group: 'Navigation', context: 'grid', label: 'Select all images in the current view', defaultKey: 'Ctrl+a',
+    run: () => {
+      if (imageList.length === 0) return false;
+      selectedIndexes = new Set(imageList.map((_, index) => index));
+      if (activeIndex < 0 || activeIndex >= imageList.length) activeIndex = 0;
+      anchorIndex = activeIndex;
+      updateSelectionStyles();
+      keepCellVisible(activeIndex);
+    } },
+  { id: 'cols-fewer', group: 'View', repeatable: true, label: 'Fewer columns (larger images)', defaultKey: '+', run: () => setColumns(cols - 1) },
+  { id: 'cols-more', group: 'View', repeatable: true, label: 'More columns (smaller images)', defaultKey: '-', run: () => setColumns(cols + 1) },
+  { id: 'toggle-info', group: 'View', label: 'Show/hide filename and date-time overlay', defaultKey: 'i',
+    run: () => { setInfoOverlayVisible(!infoOverlayVisible); persistToggle('showInfoOverlay', () => infoOverlayVisible); } },
+  { id: 'toggle-ratings', group: 'View', label: 'Show/hide ratings and tags overlay', defaultKey: 'r',
+    run: () => { setRatingsOverlayVisible(!ratingsOverlayVisible); persistToggle('showRatingsOverlay', () => ratingsOverlayVisible); } },
+  { id: 'toggle-exif', group: 'View', label: 'Show/hide EXIF info', defaultKey: 'x',
+    run: () => { setExifOverlayVisible(!exifOverlayVisible); persistToggle('showExifOverlay', () => exifOverlayVisible); } },
+  { id: 'toggle-groups', group: 'View', label: 'Show/hide group separators', defaultKey: 'g',
+    run: () => { setGroupSeparatorsVisible(!groupSeparatorsVisible); persistToggle('showGroupSeparators', () => groupSeparatorsVisible); renderGrid(); } },
+  { id: 'toggle-counter', group: 'View', context: 'viewer', label: 'Show/hide photo counter (full-page view)', defaultKey: 'c',
+    run: () => {
+      if (fullPageIndex < 0) return false;
+      fullPageCounterVisible = !fullPageCounterVisible;
+      applyFullPageOverlayVisibility();
+    } },
+  { id: 'toggle-fit', group: 'View', label: 'Toggle fit/fill image mode', defaultKey: 'f',
+    run: () => { setFitMode(fitMode === 'fill' ? 'fit' : 'fill'); prefSet('fitMode', fitMode); } },
+  { id: 'toggle-theme', group: 'View', label: 'Toggle light/dark theme', defaultKey: 't',
+    run: () => {
+      const next = document.body.dataset.theme === 'light' ? 'dark' : 'light';
+      applyTheme(next);
+      prefSet('theme', next);
+    } },
+  { id: 'toggle-sidebar', group: 'View', label: 'Show/hide directories sidebar', defaultKey: 'd', run: () => toggleSidebarVisibility() },
+  { id: 'toggle-scope', group: 'View', context: 'grid', label: 'Toggle current directory / include subdirectories', defaultKey: 'a', run: () => toggleDirectoryScope() },
+  { id: 'sort-primary', group: 'View', context: 'grid', label: 'Cycle primary sort mode', defaultKey: 's', run: () => cycleSortMode() },
+  { id: 'refresh-view', group: 'View', context: 'grid', label: 'Refresh view (re-apply filters and sorting after edits)', defaultKey: 'v', run: () => refreshView() },
+  { id: 'sort-secondary', group: 'View', context: 'grid', label: 'Cycle secondary sort mode', defaultKey: 'Shift+s', run: () => cycleSecondarySortMode() },
+  ...[1, 2, 3, 4, 5].map((n) => ({
+    id: `rate-${n}`, group: 'Rating', label: `Set rating to ${n} star${n > 1 ? 's' : ''}`, defaultKey: String(n),
+    run: () => applyRating(String(n)),
+  })),
+  { id: 'rate-clear', group: 'Rating', label: 'Remove rating', defaultKey: '0', run: () => applyRating('') },
+  { id: 'download', group: 'Other', label: 'Download selected image(s)', defaultKey: 'z', run: () => openDownloadConfirm() },
+  { id: 'help', group: 'Other', label: 'Show/hide this help panel', defaultKey: '?', run: () => toggleHelp() },
+  { id: 'tags-dialog', group: 'Other', label: 'Manage tags', defaultKey: 'm', run: () => openTagsDialog() },
+  { id: 'shortcuts-dialog', group: 'Other', label: 'Customize keyboard shortcuts', defaultKey: 'k', run: () => openShortcutsDialog() },
+];
+
+function applyRating(rating) {
+  // In full-page view a rating key applies only to the photo being shown.
+  if (fullPageIndex >= 0) setRatingForPhoto(fullPageIndex, rating);
+  else setRatingForSelection(rating);
+}
+
+function getAllActions() {
+  const tagActions = tagDefs.map((tag) => ({
+    id: `tag:${tag.name}`, group: 'Tags', context: 'any', label: `Toggle tag "${tag.name}" on selected image(s)`, defaultKey: '',
+    run: () => toggleTagOnTargets(tag.name),
+  }));
+  return [...ACTIONS, ...tagActions];
+}
+
+function actionById(id) {
+  return getAllActions().find((a) => a.id === id);
+}
+
+let userBindings = {};
+
+function loadBindings() {
+  try {
+    const stored = JSON.parse(prefGet('keyBindings') || '{}');
+    userBindings = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
+  } catch (_) {
+    userBindings = {};
+  }
+}
+
+function contextOf(action) {
+  return action.context || 'any';
+}
+
+function contextsOverlap(a, b) {
+  const ca = contextOf(a);
+  const cb = contextOf(b);
+  return ca === 'any' || cb === 'any' || ca === cb;
+}
+
+function currentContext() {
+  return fullPageIndex >= 0 ? 'viewer' : 'grid';
+}
+
+function saveBindings() {
+  prefSet('keyBindings', JSON.stringify(userBindings));
+}
+
+function bindingFor(action) {
+  if (!action) return '';
+  return Object.prototype.hasOwnProperty.call(userBindings, action.id) ? userBindings[action.id] : action.defaultKey;
+}
+
+let keyIndex = new Map();   // combo -> [action, …] (several only when their contexts don't overlap)
+
+function rebuildKeyIndex() {
+  keyIndex = new Map();
+  for (const action of getAllActions()) {
+    const combo = bindingFor(action);
+    if (!combo) continue;
+    if (!keyIndex.has(combo)) keyIndex.set(combo, []);
+    keyIndex.get(combo).push(action);
+  }
+  renderHelp();
+  const hint = (id) => { const c = formatCombo(bindingFor(actionById(id))); return c ? ` (${c})` : ''; };
+  downloadBtn.title = `Download selected images${hint('download')}`;
+  directoryScopeBtn.title = `Include subdirectories${hint('toggle-scope')}`;
+  renderBindingUIs();
+  if (typeof updateStaleBadge === 'function' && staleBadge) updateStaleBadge();
+}
+
+/** Normalise a keydown event to a combo string such as "Ctrl+a", "Shift+s", "?", "Space", "F5". */
+function eventToCombo(event) {
+  let key = event.key;
+  if (!key || ['Control', 'Shift', 'Alt', 'Meta', 'AltGraph', 'Dead'].includes(key)) return '';
+  if (key === ' ') key = 'Space';
+  const isChar = key.length === 1;
+  if (isChar) key = key.toLowerCase();
+  const altGraph = event.getModifierState && event.getModifierState('AltGraph');
+  const mods = [];
+  if ((event.ctrlKey || event.metaKey) && !altGraph) mods.push('Ctrl');
+  if (event.altKey && !altGraph) mods.push('Alt');
+  // For printable symbols/digits the character already encodes Shift ('?' vs '/').
+  if (event.shiftKey && (!isChar || /[a-z]/.test(key))) mods.push('Shift');
+  return [...mods, key].join('+');
+}
+
+function splitCombo(combo) {
+  let base;
+  let rest;
+  if (combo.endsWith('+')) {
+    base = '+';
+    rest = combo.slice(0, -1);
+  } else {
+    const i = combo.lastIndexOf('+');
+    base = i < 0 ? combo : combo.slice(i + 1);
+    rest = i < 0 ? '' : combo.slice(0, i);
+  }
+  return { mods: rest.split('+').filter(Boolean), base };
+}
+
+function formatCombo(combo) {
+  if (!combo) return '';
+  const { mods, base } = splitCombo(combo);
+  const label = base.length === 1 ? base.toUpperCase() : base;
+  return [...mods, label].join('+');
+}
+
+function renderHelp() {
+  helpContent.textContent = '';
+  const addLine = (keys, text) => {
+    const p = document.createElement('p');
+    if (keys) {
+      const kbd = document.createElement('kbd');
+      kbd.textContent = keys;
+      p.append(kbd, ` : ${text}`);
+    } else {
+      p.textContent = text;
+    }
+    helpContent.appendChild(p);
+  };
+
+  addLine('Arrow keys', 'move selection by one cell (Shift extends range, Ctrl adds target).');
+  addLine('Home / End', 'jump to first / last image.');
+  addLine('Tab', 'switch keyboard focus between the grid and the directory tree.');
+  addLine('Left / Right (full-page)', 'previous / next photo.');
+  addLine('Escape', 'close full-page view, dialogs or this help panel.');
+
+  let lastGroup = '';
+  for (const action of getAllActions()) {
+    const combo = bindingFor(action);
+    if (!combo) continue;
+    if (action.group !== lastGroup) {
+      lastGroup = action.group;
+      const h = document.createElement('h3');
+      h.textContent = action.group;
+      helpContent.appendChild(h);
+    }
+    addLine(formatCombo(combo), action.label + '.');
+  }
+
+  addLine('', 'Rating and tag shortcuts apply to the selected images, or only to the shown photo in full-page view.');
+  addLine('', 'Date grouping (Year/Month/Day/Hour) appears when the main sort is Date; name prefix length when it is Name.');
+}
+
+/* Shortcut editor (shared by the shortcuts dialog and the tag dialog) */
+let shortcutCapture = null;   // { actionId }
+
+function showBindingMessage(text) {
+  shortcutsError.textContent = text;
+  tagsError.textContent = text;
+}
+
+function renderBindingUIs() {
+  if (!shortcutsModal.classList.contains('hidden')) renderShortcutsDialog();
+  if (!tagsModal.classList.contains('hidden')) renderTagsDialog();
+}
+
+/** Create a button that shows an action's binding and starts capturing a new one when clicked. */
+function createBindingButton(action) {
+  const keyBtn = document.createElement('button');
+  keyBtn.type = 'button';
+  keyBtn.className = 'shortcut-key';
+  const combo = bindingFor(action);
+  const capturing = shortcutCapture && shortcutCapture.actionId === action.id;
+  keyBtn.textContent = capturing ? 'Press keys…' : (combo ? formatCombo(combo) : 'unassigned');
+  keyBtn.classList.toggle('unassigned', !combo && !capturing);
+  keyBtn.classList.toggle('capturing', Boolean(capturing));
+  keyBtn.title = 'Click, then press the new key combination';
+  keyBtn.addEventListener('click', () => startShortcutCapture(action.id));
+  return keyBtn;
+}
+
+function renderShortcutsDialog() {
+  shortcutsList.textContent = '';
+  let lastGroup = '';
+  for (const action of getAllActions()) {
+    if (action.group !== lastGroup) {
+      lastGroup = action.group;
+      const h = document.createElement('h3');
+      h.textContent = action.group;
+      shortcutsList.appendChild(h);
+    }
+    const row = document.createElement('div');
+    row.className = 'shortcut-row';
+
+    const label = document.createElement('span');
+    label.className = 'shortcut-label';
+    label.textContent = action.label;
+
+    const reset = document.createElement('button');
+    reset.type = 'button';
+    reset.className = 'shortcut-reset';
+    reset.textContent = '↺';
+    reset.title = action.defaultKey ? `Reset to default (${formatCombo(action.defaultKey)})` : 'Reset to default (unassigned)';
+    reset.disabled = !Object.prototype.hasOwnProperty.call(userBindings, action.id);
+    reset.addEventListener('click', () => {
+      const previous = userBindings[action.id];
+      delete userBindings[action.id];
+      if (action.defaultKey && !tryAssign(action.id, action.defaultKey, { reset: true })) {
+        userBindings[action.id] = previous;
+        return;
+      }
+      saveBindings();
+      rebuildKeyIndex();
+    });
+
+    row.append(label, createBindingButton(action), reset);
+    shortcutsList.appendChild(row);
+  }
+}
+
+function startShortcutCapture(actionId) {
+  showBindingMessage('');
+  shortcutCapture = { actionId };
+  renderBindingUIs();
+}
+
+function cancelShortcutCapture() {
+  shortcutCapture = null;
+  renderBindingUIs();
+}
+
+/** Bind `combo` to the action, asking before taking it away from another action. Returns false if declined. */
+function tryAssign(actionId, combo, { reset = false } = {}) {
+  const action = actionById(actionId);
+  if (combo) {
+    const clashes = getAllActions().filter(
+      (other) => other.id !== actionId && bindingFor(other) === combo && contextsOverlap(action, other)
+    );
+    if (clashes.length > 0) {
+      const names = clashes.map((c) => `"${c.label}"`).join(', ');
+      if (!window.confirm(`${formatCombo(combo)} is already used by ${names}.\n\nAssign it here and unassign the other?`)) {
+        return false;
+      }
+      for (const other of clashes) userBindings[other.id] = '';
+    }
+  }
+  if (!reset) userBindings[actionId] = combo;
+  return true;
+}
+
+function assignBinding(actionId, combo) {
+  showBindingMessage('');
+  if (!tryAssign(actionId, combo)) return;
+  saveBindings();
+  rebuildKeyIndex();
+}
+
+function handleShortcutCaptureKey(event) {
+  event.preventDefault();
+  event.stopPropagation();
+  const { actionId } = shortcutCapture;
+  if (event.key === 'Escape') {
+    cancelShortcutCapture();
+    return;
+  }
+  const plain = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+  if (plain && (event.key === 'Backspace' || event.key === 'Delete')) {
+    shortcutCapture = null;
+    assignBinding(actionId, '');
+    return;
+  }
+  const combo = eventToCombo(event);
+  if (!combo) return;   // only a modifier so far
+  if (RESERVED_KEYS.has(splitCombo(combo).base)) {
+    showBindingMessage(`"${formatCombo(combo)}" is reserved for navigation and cannot be assigned.`);
+    return;
+  }
+  if (BROWSER_RESERVED.has(combo)) {
+    showBindingMessage(`"${formatCombo(combo)}" is handled by the browser and cannot be assigned reliably.`);
+    return;
+  }
+  shortcutCapture = null;
+  assignBinding(actionId, combo);
+}
+
+function openShortcutsDialog() {
+  setHelpVisible(false);
+  shortcutCapture = null;
+  shortcutsError.textContent = '';
+  renderShortcutsDialog();
+  shortcutsModal.classList.remove('hidden');
+}
+
+function closeShortcutsDialog() {
+  shortcutCapture = null;
+  shortcutsModal.classList.add('hidden');
+}
+
+function isDialogOpen() {
+  return !tagsModal.classList.contains('hidden') || !shortcutsModal.classList.contains('hidden');
+}
+
+document.getElementById('shortcuts-close').addEventListener('click', closeShortcutsDialog);
+document.getElementById('help-shortcuts-btn').addEventListener('click', openShortcutsDialog);
+document.getElementById('shortcuts-reset').addEventListener('click', () => {
+  if (!window.confirm('Reset all keyboard shortcuts to their defaults?')) return;
+  userBindings = {};
+  shortcutCapture = null;
+  showBindingMessage('');
+  saveBindings();
+  rebuildKeyIndex();
+});
+shortcutsModal.addEventListener('click', (e) => { if (e.target === shortcutsModal) closeShortcutsDialog(); });
+
 document.addEventListener('keydown', (event) => {
-  const editable = event.target && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA');
+  if (shortcutCapture) {
+    handleShortcutCaptureKey(event);
+    return;
+  }
+
+  if (isDialogOpen()) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      if (!shortcutsModal.classList.contains('hidden')) closeShortcutsDialog(); else closeTagsDialog();
+    }
+    return;
+  }
+
+  const editable = event.target && (event.target.tagName === 'INPUT' || event.target.tagName === 'TEXTAREA' || event.target.tagName === 'SELECT');
   if (editable && !isDownloadModalOpen()) return;
 
   if (isDownloadModalOpen()) {
@@ -1618,19 +2302,7 @@ document.addEventListener('keydown', (event) => {
     return;
   }
 
-  if (event.key === '?' && isShiftOnly(event)) {
-    event.preventDefault();
-    toggleHelp();
-    return;
-  }
-
   if (event.key === 'Escape' && isNoModifier(event)) {
-    if (!downloadModal.classList.contains('hidden')) {
-      event.preventDefault();
-      closeDownloadConfirm();
-      return;
-    }
-
     if (fullPageIndex >= 0) {
       event.preventDefault();
       closeFullPage();
@@ -1643,183 +2315,51 @@ document.addEventListener('keydown', (event) => {
     return;
   }
 
-  if (event.key === 'Enter' && isNoModifier(event) && !downloadModal.classList.contains('hidden')) {
-    event.preventDefault();
-    confirmDownloadFromModal();
+  const candidates = keyIndex.get(eventToCombo(event));
+  if (!candidates) return;
+  const context = currentContext();
+  const action = candidates.find((a) => contextOf(a) === 'any' || contextOf(a) === context);
+  if (!action) return;
+  if (event.repeat && !action.repeatable) {
+    event.preventDefault();   // holding a key must not flip toggles back and forth
     return;
   }
-
-  if (event.key === ' ' && isNoModifier(event)) {
+  if (action.run() !== false) {
     event.preventDefault();
-    if (fullPageIndex >= 0) {
-      closeFullPage();
-    } else if (activeIndex >= 0) {
-      openFullPage(activeIndex);
-    }
-    return;
-  }
-
-  // '+' reduces column count to enlarge thumbnails; '-' increases columns.
-  if ((event.key === '+' || event.code === 'NumpadAdd') && !event.ctrlKey && !event.metaKey && !event.altKey) {
-    event.preventDefault();
-    setColumns(cols - 1);
-    return;
-  }
-
-  if ((event.key === '-' || event.code === 'NumpadSubtract') && isNoModifier(event)) {
-    event.preventDefault();
-    setColumns(cols + 1);
-    return;
-  }
-
-  if (isCtrlLikeOnly(event) && event.key.toLowerCase() === 'a') {
-    if (imageList.length === 0) return;
-    event.preventDefault();
-    selectedIndexes = new Set(imageList.map((_, index) => index));
-    if (activeIndex < 0 || activeIndex >= imageList.length) {
-      activeIndex = 0;
-    }
-    anchorIndex = activeIndex;
-    updateSelectionStyles();
-    keepCellVisible(activeIndex);
-    return;
-  }
-
-  if (isNoModifier(event) && event.key.toLowerCase() === 'i') {
-    event.preventDefault();
-    setInfoOverlayVisible(!infoOverlayVisible);
-    localStorage.setItem('showInfoOverlay', infoOverlayVisible ? 'true' : 'false');
-    return;
-  }
-
-  if (isNoModifier(event) && event.key.toLowerCase() === 'r') {
-    event.preventDefault();
-    setRatingsOverlayVisible(!ratingsOverlayVisible);
-    localStorage.setItem('showRatingsOverlay', ratingsOverlayVisible ? 'true' : 'false');
-    return;
-  }
-
-  if (isNoModifier(event) && event.key.toLowerCase() === 'g') {
-    event.preventDefault();
-    setGroupSeparatorsVisible(!groupSeparatorsVisible);
-    localStorage.setItem('showGroupSeparators', groupSeparatorsVisible ? 'true' : 'false');
-    renderGrid();
-    return;
-  }
-
-  if (isNoModifier(event) && event.key.toLowerCase() === 'a') {
-    event.preventDefault();
-    toggleDirectoryScope();
-    return;
-  }
-
-  if (isNoModifier(event) && event.key.toLowerCase() === 'x') {
-    event.preventDefault();
-    setExifOverlayVisible(!exifOverlayVisible);
-    localStorage.setItem('showExifOverlay', exifOverlayVisible ? 'true' : 'false');
-    return;
-  }
-
-  if (isNoModifier(event) && event.key.toLowerCase() === 'c') {
-    if (fullPageIndex < 0) return;
-    event.preventDefault();
-    fullPageCounterVisible = !fullPageCounterVisible;
-    applyFullPageOverlayVisibility();
-    return;
-  }
-
-  if (isShiftOnly(event) && event.key.toLowerCase() === 's') {
-    event.preventDefault();
-    cycleSecondarySortMode();
-    return;
-  }
-
-  if (isNoModifier(event) && event.key.toLowerCase() === 's') {
-    event.preventDefault();
-    cycleSortMode();
-    return;
-  }
-
-  if (isNoModifier(event) && event.key.toLowerCase() === 'f') {
-    event.preventDefault();
-    const nextMode = fitMode === 'fill' ? 'fit' : 'fill';
-    setFitMode(nextMode);
-    localStorage.setItem('fitMode', fitMode);
-    return;
-  }
-
-  if (isNoModifier(event) && event.key.toLowerCase() === 't') {
-    event.preventDefault();
-    const current = document.body.dataset.theme === 'light' ? 'light' : 'dark';
-    const next = current === 'dark' ? 'light' : 'dark';
-    applyTheme(next);
-    localStorage.setItem('theme', next);
-    return;
-  }
-
-  if (isNoModifier(event) && event.key.toLowerCase() === 'd') {
-    event.preventDefault();
-    toggleSidebarVisibility();
-    return;
-  }
-
-  if (isNoModifier(event) && event.key.toLowerCase() === 'z') {
-    event.preventDefault();
-    openDownloadConfirm();
-    return;
-  }
-
-  if (isNoModifier(event) && event.key >= '1' && event.key <= '5') {
-    event.preventDefault();
-    if (fullPageIndex >= 0) {
-      setRatingForPhoto(fullPageIndex, event.key);
-    } else {
-      setRatingForSelection(event.key);
-    }
-    return;
-  }
-
-  if (isNoModifier(event) && event.key === '6') {
-    event.preventDefault();
-    if (fullPageIndex >= 0) {
-      setRatingForPhoto(fullPageIndex, '');
-    } else {
-      setRatingForSelection('');
-    }
   }
 });
 
 infoBtn.addEventListener('click', () => {
   setInfoOverlayVisible(!infoOverlayVisible);
-  localStorage.setItem('showInfoOverlay', infoOverlayVisible ? 'true' : 'false');
+  prefSet('showInfoOverlay', infoOverlayVisible ? 'true' : 'false');
 });
 
 ratingBtn.addEventListener('click', () => {
   setRatingsOverlayVisible(!ratingsOverlayVisible);
-  localStorage.setItem('showRatingsOverlay', ratingsOverlayVisible ? 'true' : 'false');
+  prefSet('showRatingsOverlay', ratingsOverlayVisible ? 'true' : 'false');
 });
 
 groupBtn.addEventListener('click', () => {
   setGroupSeparatorsVisible(!groupSeparatorsVisible);
-  localStorage.setItem('showGroupSeparators', groupSeparatorsVisible ? 'true' : 'false');
+  prefSet('showGroupSeparators', groupSeparatorsVisible ? 'true' : 'false');
   renderGrid();
 });
 
 groupDateIntervalSelect.addEventListener('change', () => {
   setDateGroupingInterval(groupDateIntervalSelect.value);
-  localStorage.setItem('dateGroupingInterval', dateGroupingInterval);
+  prefSet('dateGroupingInterval', dateGroupingInterval);
   renderGrid();
 });
 
 groupNamePrefixInput.addEventListener('change', () => {
   setNameGroupingPrefixLength(groupNamePrefixInput.value);
-  localStorage.setItem('nameGroupingPrefixLength', String(nameGroupingPrefixLength));
+  prefSet('nameGroupingPrefixLength', String(nameGroupingPrefixLength));
   renderGrid();
 });
 
 groupNamePrefixInput.addEventListener('input', () => {
   setNameGroupingPrefixLength(groupNamePrefixInput.value);
-  localStorage.setItem('nameGroupingPrefixLength', String(nameGroupingPrefixLength));
+  prefSet('nameGroupingPrefixLength', String(nameGroupingPrefixLength));
   debouncedGroupNameRender();
 });
 
@@ -1882,6 +2422,7 @@ async function loadImages(dir) {
   const loadId = createImageLoadId();
   stopImageLoadProgressPolling();
   setGridLoading(true, 'Preparing folder...');
+  allImages = [];
   imageList = [];
   markPhotoStatsDirty();
   setDefaultSelection();
@@ -1901,7 +2442,9 @@ async function loadImages(dir) {
     if (!res.ok) throw new Error(res.statusText);
     if (requestId !== imageLoadRequestId) return;
     setGridLoadingLabel('Receiving image list...');
-    imageList = await res.json();
+    allImages = await res.json();
+    imageList = filterImages(allImages);
+    updateStaleBadge();
     markPhotoStatsDirty();
     if (requestId !== imageLoadRequestId) return;
     setGridLoadingLabel('Sorting images...');
@@ -1909,6 +2452,7 @@ async function loadImages(dir) {
   } catch (e) {
     if (requestId !== imageLoadRequestId) return;
     if (e.name === 'AbortError') return;
+    allImages = [];
     imageList = [];
     console.error('Failed to load images:', e);
   } finally {
@@ -2007,6 +2551,7 @@ function buildTreeNode(item) {
 }
 
 async function initTree() {
+  await loadTags();
   // Root entry (always visible, loads images from base dir)
   const rootRow = document.createElement('div');
   rootRow.className = 'tree-row active';
@@ -2038,7 +2583,7 @@ async function initTree() {
     console.error('Failed to load tree:', e);
   }
 
-  setIncludeSubdirectories(localStorage.getItem('includeSubdirectories') === 'true');
+  setIncludeSubdirectories(prefGet('includeSubdirectories') === 'true');
 
   // Load root images on startup
   loadImages('');
@@ -2193,7 +2738,7 @@ themeBtn.addEventListener('click', () => {
   const current = document.body.dataset.theme === 'light' ? 'light' : 'dark';
   const next = current === 'dark' ? 'light' : 'dark';
   applyTheme(next);
-  localStorage.setItem('theme', next);
+  prefSet('theme', next);
 });
 
 /* ── Columns control ────────────────────────────────────────── */
@@ -2204,21 +2749,27 @@ colsInput.addEventListener('input',  () => setColumns(parseInt(colsInput.value, 
 fitBtn.addEventListener('click', () => {
   const nextMode = fitMode === 'fill' ? 'fit' : 'fill';
   setFitMode(nextMode);
-  localStorage.setItem('fitMode', fitMode);
+  prefSet('fitMode', fitMode);
 });
 
 /* ── Init ───────────────────────────────────────────────────── */
-initTheme();
-initFitMode();
-initInfoOverlay();
-initRatingsOverlay();
-initExifOverlay();
-initGroupSeparators();
-initGroupingOptions();
-updateSortButton();
-updateSecondarySortButton();
-initTree();
-setKeyboardTarget('grid');
+(async function init() {
+  await loadPrefs();
+  loadBindings();
+  initTheme();
+  initFitMode();
+  initInfoOverlay();
+  initRatingsOverlay();
+  initExifOverlay();
+  initGroupSeparators();
+  initGroupingOptions();
+  updateSortButton();
+  updateSecondarySortButton();
+  rebuildKeyIndex();
+  initTree();
+  setKeyboardTarget('grid');
+
+})();
 
 // Use ResizeObserver to efficiently track stats bar width changes
 if (statsBarWrap) {

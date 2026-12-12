@@ -894,3 +894,230 @@ body[data-keyboard-target="tree"] #sidebar:not(.hidden) {
   z-index: 209;
   pointer-events: auto;
 }
+
+/* ── Tags ─────────────────────────────────────────────────── */
+.cell-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cell-tags:empty {
+  display: none;
+}
+
+.tag-chip {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 10px;
+  background: var(--tag-color, #58a6ff);
+  color: #fff;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.2;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  white-space: nowrap;
+}
+
+#tag-filter {
+  max-width: 11rem;
+  background: var(--bg-control);
+  color: var(--fg-control);
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  padding: 3px 6px;
+}
+
+/* ── Generic dialogs (tags, shortcuts) ────────────────────── */
+.dialog-modal {
+  position: fixed;
+  inset: 0;
+  background: var(--help-backdrop);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 160;
+}
+
+.dialog-modal.hidden {
+  display: none;
+}
+
+.dialog-panel {
+  width: min(640px, 96vw);
+  max-height: 86vh;
+  overflow: auto;
+  background: var(--help-panel-bg);
+  color: var(--help-panel-fg);
+  border: 1px solid var(--help-panel-border);
+  border-radius: 8px;
+  box-shadow: 0 22px 46px rgba(0, 0, 0, 0.38);
+}
+
+.dialog-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: var(--help-panel-bg);
+  border-bottom: 1px solid var(--help-panel-border);
+}
+
+.dialog-head h2 {
+  font-size: 1rem;
+}
+
+.dialog-panel button,
+#help-shortcuts-btn {
+  padding: 4px 10px;
+  background: var(--bg-control);
+  color: var(--fg-control);
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.dialog-panel button:hover:not(:disabled),
+#help-shortcuts-btn:hover {
+  background: var(--bg-control-hover);
+}
+
+.dialog-panel button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.dialog-panel input[type="text"] {
+  background: var(--bg-control);
+  color: var(--fg-control);
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  padding: 4px 8px;
+}
+
+.dialog-body {
+  padding: 10px 14px 14px;
+  font-size: 0.92rem;
+}
+
+.dialog-body h3,
+#help-content h3 {
+  margin: 14px 0 4px;
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  opacity: 0.7;
+}
+
+.dialog-hint {
+  opacity: 0.75;
+  font-size: 0.85rem;
+  margin: 6px 0;
+}
+
+.dialog-error {
+  color: #e5534b;
+  min-height: 1.2em;
+  margin: 6px 0 0;
+  font-size: 0.85rem;
+}
+
+.tag-row,
+#tag-add-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+}
+
+.tag-row input[type="text"],
+#tag-add-name {
+  flex: 1;
+  min-width: 0;
+}
+
+input[type="color"] {
+  width: 32px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+}
+
+.tag-row-key {
+  font-size: 0.8rem;
+  opacity: 0.7;
+  white-space: nowrap;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+}
+
+.shortcut-label {
+  flex: 1;
+}
+
+.shortcut-key {
+  min-width: 110px;
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.dialog-panel button.shortcut-key.unassigned {
+  opacity: 0.55;
+  font-style: italic;
+}
+
+.dialog-panel button.shortcut-key.capturing {
+  outline: 2px solid var(--panel-active-ring);
+  background: var(--bg-control-hover);
+}
+
+#help-content kbd {
+  font-family: ui-monospace, Consolas, monospace;
+  padding: 1px 6px;
+  border: 1px solid var(--help-panel-border);
+  border-radius: 4px;
+}
+
+#help-footer {
+  padding: 0 14px 14px;
+}
+
+#stale-badge {
+  padding: 3px 10px;
+  border-radius: 4px;
+  border: 1px solid #d29922;
+  background: rgba(210, 153, 34, 0.18);
+  color: var(--fg-control);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+#stale-badge:hover {
+  background: rgba(210, 153, 34, 0.32);
+}
+
+#stale-badge.hidden {
+  display: none;
+}
+
+#rating-filter {
+  max-width: 9rem;
+  background: var(--bg-control);
+  color: var(--fg-control);
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  padding: 3px 6px;
+}
