@@ -1576,6 +1576,7 @@ function prefetchViewerNeighbours(index) {
 
 function loadViewerImage(index) {
   cancelViewerLoad();
+  exitZoom();
   const token = viewerToken;
   const item = imageList[index];
   fullPageImg.alt = item.name;
@@ -1599,6 +1600,132 @@ function loadViewerImage(index) {
   loader.src = target;
 }
 
+/* ── 1:1 zoom ──────────────────────────────────────────────────
+   Zooming loads the original file and shows it at one image pixel per device pixel
+   (CSS size = natural size / devicePixelRatio). Drag or scroll to pan. A click or the
+   "zoom" shortcut toggles it, and navigating to another photo leaves the zoom. */
+const zoomState = { active: false, loading: false, x: 0, y: 0, w: 0, h: 0, loader: null, drag: null };
+
+function clampZoomPos() {
+  const vw = fullPageEl.clientWidth;
+  const vh = fullPageEl.clientHeight;
+  const axis = (pos, size, vp) => (size <= vp ? (vp - size) / 2 : Math.min(0, Math.max(vp - size, pos)));
+  zoomState.x = axis(zoomState.x, zoomState.w, vw);
+  zoomState.y = axis(zoomState.y, zoomState.h, vh);
+}
+
+function applyZoomTransform() {
+  clampZoomPos();
+  fullPageImg.style.transform = `translate(${zoomState.x}px, ${zoomState.y}px)`;
+}
+
+function exitZoom() {
+  if (zoomState.loader) {
+    zoomState.loader.onload = null;
+    zoomState.loader.onerror = null;
+    zoomState.loader.src = '';
+    zoomState.loader = null;
+  }
+  zoomState.active = false;
+  zoomState.loading = false;
+  zoomState.drag = null;
+  fullPageEl.classList.remove('zoomed', 'zoom-loading');
+  fullPageImg.style.width = '';
+  fullPageImg.style.height = '';
+  fullPageImg.style.transform = '';
+}
+
+// focus: optional {x, y} client point to keep under the cursor; defaults to the viewport centre.
+function enterZoom(focus) {
+  if (fullPageIndex < 0 || zoomState.active || zoomState.loading) return;
+  const item = imageList[fullPageIndex];
+  const token = viewerToken;
+  const index = fullPageIndex;
+  const rect = fullPageImg.getBoundingClientRect();
+  const point = focus || { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+  const fx = rect.width ? Math.min(1, Math.max(0, (point.x - rect.left) / rect.width)) : 0.5;
+  const fy = rect.height ? Math.min(1, Math.max(0, (point.y - rect.top) / rect.height)) : 0.5;
+
+  const loader = new Image();
+  zoomState.loader = loader;
+  zoomState.loading = true;
+  fullPageEl.classList.add('zoom-loading');
+  loader.onload = () => {
+    if (token !== viewerToken || index !== fullPageIndex) return;
+    zoomState.loader = null;
+    zoomState.loading = false;
+    fullPageEl.classList.remove('zoom-loading');
+    const dpr = window.devicePixelRatio || 1;
+    zoomState.w = loader.naturalWidth / dpr;
+    zoomState.h = loader.naturalHeight / dpr;
+    zoomState.x = point.x - fx * zoomState.w;
+    zoomState.y = point.y - fy * zoomState.h;
+    fullPageImg.src = loader.src;
+    fullPageImg.style.width = `${zoomState.w}px`;
+    fullPageImg.style.height = `${zoomState.h}px`;
+    zoomState.active = true;
+    fullPageEl.classList.add('zoomed');
+    applyZoomTransform();
+  };
+  loader.onerror = () => {
+    zoomState.loader = null;
+    zoomState.loading = false;
+    fullPageEl.classList.remove('zoom-loading');
+  };
+  loader.src = viewerUrl('photo', item);
+}
+
+function toggleZoom(focus) {
+  if (fullPageIndex < 0) return;
+  if (zoomState.active) {
+    // Back to fit: the preview is cheap to show again (already cached by the browser).
+    exitZoom();
+    fullPageImg.src = viewerUrl('preview', imageList[fullPageIndex]);
+  } else {
+    enterZoom(focus);
+  }
+}
+
+(function initZoomInteractions() {
+  const DRAG_THRESHOLD = 4;
+  fullPageEl.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || fullPageIndex < 0) return;
+    zoomState.drag = { sx: event.clientX, sy: event.clientY, ox: zoomState.x, oy: zoomState.y, moved: false };
+    if (zoomState.active) fullPageEl.setPointerCapture(event.pointerId);
+  });
+  fullPageEl.addEventListener('pointermove', (event) => {
+    const drag = zoomState.drag;
+    if (!drag) return;
+    const dx = event.clientX - drag.sx;
+    const dy = event.clientY - drag.sy;
+    if (!drag.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+    drag.moved = true;
+    if (!zoomState.active) return;
+    fullPageEl.classList.add('panning');
+    zoomState.x = drag.ox + dx;
+    zoomState.y = drag.oy + dy;
+    applyZoomTransform();
+  });
+  const endDrag = (event) => {
+    const drag = zoomState.drag;
+    zoomState.drag = null;
+    fullPageEl.classList.remove('panning');
+    if (!drag || drag.moved || event.type === 'pointercancel') return;
+    if (event.target.closest && event.target.closest('button, a, select, input')) return;
+    toggleZoom({ x: event.clientX, y: event.clientY });
+  };
+  fullPageEl.addEventListener('pointerup', endDrag);
+  fullPageEl.addEventListener('pointercancel', endDrag);
+  fullPageEl.addEventListener('wheel', (event) => {
+    if (!zoomState.active) return;
+    event.preventDefault();
+    zoomState.x -= event.shiftKey ? event.deltaY : event.deltaX;
+    zoomState.y -= event.shiftKey ? 0 : event.deltaY;
+    applyZoomTransform();
+  }, { passive: false });
+  window.addEventListener('resize', () => { if (zoomState.active) applyZoomTransform(); });
+})();
+
 function openFullPage(index) {
   if (index < 0 || index >= imageList.length) return;
   fullPageIndex = index;
@@ -1614,6 +1741,7 @@ function closeFullPage() {
   const returnIndex = fullPageIndex;
   fullPageIndex = -1;
   cancelViewerLoad();
+  exitZoom();
   viewerPrefetched = [];
   fullPageImg.src = '';
   if (returnIndex >= 0 && returnIndex < imageList.length) {
@@ -2049,6 +2177,7 @@ const ACTIONS = [
       fullPageCounterVisible = !fullPageCounterVisible;
       applyFullPageOverlayVisibility();
     } },
+  { id: 'toggle-zoom', group: 'View', context: 'viewer', label: 'Toggle 1:1 zoom (full-page view)', defaultKey: 'Shift+z', run: () => toggleZoom() },
   { id: 'toggle-fit', group: 'View', label: 'Toggle fit/fill image mode', defaultKey: 'f',
     run: () => { setFitMode(fitMode === 'fill' ? 'fit' : 'fill'); prefSet('fitMode', fitMode); } },
   { id: 'toggle-theme', group: 'View', label: 'Toggle light/dark theme', defaultKey: 't',
@@ -2198,6 +2327,7 @@ function renderHelp() {
   addLine('Home / End', 'jump to first / last image.');
   addLine('Tab', 'switch keyboard focus between the grid and the directory tree.');
   addLine('Left / Right (full-page)', 'previous / next photo.');
+  addLine('Click / drag (full-page)', 'click toggles 1:1 zoom; drag or scroll to pan when zoomed.');
   addLine('Escape', 'close full-page view, dialogs or this help panel.');
 
   let lastGroup = '';

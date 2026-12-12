@@ -12,7 +12,7 @@ Photo Cull provides these core features:
 
 - Directory tree browsing for photo folders.
 - Image grid with configurable columns.
-- Full-page viewer for focused inspection.
+- Full-page viewer for focused inspection. It shows a screen-sized preview; click (or `Shift+Z`) zooms to 1:1 using the original file, drag or scroll to pan.
 - Star ratings (1 to 5) plus rating removal.
 - Metadata display (date/time and EXIF summary when available).
 - Sorting and grouping tools for faster review.

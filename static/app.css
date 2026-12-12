@@ -827,6 +827,21 @@ body[data-keyboard-target="tree"] #sidebar:not(.hidden) {
   display: block;
 }
 
+#fullpage { cursor: zoom-in; user-select: none; touch-action: none; }
+#fullpage.zoomed { cursor: grab; overflow: hidden; }
+#fullpage.zoomed.panning { cursor: grabbing; }
+#fullpage.zoom-loading { cursor: progress; }
+#fullpage.zoomed #fullpage-img {
+  position: absolute;
+  left: 0;
+  top: 0;
+  max-width: none;
+  max-height: none;
+  object-fit: fill;
+  will-change: transform;
+  -webkit-user-drag: none;
+}
+
 #fullpage-info {
   position: absolute;
   inset: 0;
