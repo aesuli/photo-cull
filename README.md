@@ -45,6 +45,7 @@ Photo Cull stores app data outside your original photo files:
 
 - `.ratings.db`: SQLite database of ratings, tags and cached metadata.
 - `.cache/`: generated JPEG thumbnails.
+- `.previews/`: screen-sized JPEGs shown in the full-page viewer (created on demand, capped at 2 GB, least recently used are evicted first).
 
 By default, storage location depends on how you launch the app:
 

@@ -1531,12 +1531,78 @@ function updateFullPageBar() {
   fullPageCounter.textContent = `${fullPageIndex + 1} / ${imageList.length}`;
 }
 
+/* The viewer shows a screen-sized cached JPEG (/preview) instead of the multi-megabyte original.
+   The already cached thumbnail is shown at once as a placeholder and swapped for the preview as soon
+   as that has been decoded; the neighbouring photos are fetched ahead of time. */
+const PREVIEW_BUCKETS = [1600, 2560, 3840];   // keep in sync with PREVIEW_SIZES in photo_cull.py
+const VIEWER_PREFETCH_AHEAD = 2;
+let viewerToken = 0;
+let viewerLoader = null;
+let viewerPrefetched = [];
+
+function previewWidth() {
+  const dpr = window.devicePixelRatio || 1;
+  const needed = Math.max(window.screen.width, window.screen.height) * dpr;
+  return PREVIEW_BUCKETS.find((size) => size >= needed) || PREVIEW_BUCKETS[PREVIEW_BUCKETS.length - 1];
+}
+
+function viewerUrl(kind, item) {
+  const base = `/${kind}?path=${encodeURIComponent(item.path)}&v=${item.mtime || 0}`;
+  return kind === 'preview' ? `${base}&w=${previewWidth()}` : base;
+}
+
+function cancelViewerLoad() {
+  viewerToken += 1;
+  if (viewerLoader) {
+    viewerLoader.onload = null;
+    viewerLoader.onerror = null;
+    viewerLoader.src = '';
+    viewerLoader = null;
+  }
+}
+
+function prefetchViewerNeighbours(index) {
+  const wanted = [];
+  for (let step = 1; step <= VIEWER_PREFETCH_AHEAD; step += 1) wanted.push(index + step);
+  wanted.push(index - 1);
+  viewerPrefetched = wanted
+    .filter((i) => i >= 0 && i < imageList.length)
+    .map((i) => {
+      const img = new Image();
+      img.src = viewerUrl('preview', imageList[i]);
+      return img;   // keep a reference so the request is not dropped
+    });
+}
+
+function loadViewerImage(index) {
+  cancelViewerLoad();
+  const token = viewerToken;
+  const item = imageList[index];
+  fullPageImg.alt = item.name;
+  fullPageImg.src = `/thumb?path=${encodeURIComponent(item.path)}&v=${item.mtime || 0}`;
+
+  const target = viewerUrl('preview', item);
+  const loader = new Image();
+  viewerLoader = loader;
+  const show = () => {
+    if (token !== viewerToken) return;
+    viewerLoader = null;
+    fullPageImg.src = target;
+    prefetchViewerNeighbours(index);
+  };
+  loader.onload = show;
+  loader.onerror = () => {
+    if (token !== viewerToken) return;
+    viewerLoader = null;
+    fullPageImg.src = viewerUrl('photo', item);   // preview unavailable: fall back to the original
+  };
+  loader.src = target;
+}
+
 function openFullPage(index) {
   if (index < 0 || index >= imageList.length) return;
   fullPageIndex = index;
-  const item = imageList[index];
-  fullPageImg.src = `/photo?path=${encodeURIComponent(item.path)}`;
-  fullPageImg.alt = item.name;
+  loadViewerImage(index);
   updateFullPageBar();
   applyFullPageOverlayVisibility();
   fullPageEl.classList.remove('hidden');
@@ -1547,6 +1613,8 @@ function closeFullPage() {
   fullPageEl.classList.add('hidden');
   const returnIndex = fullPageIndex;
   fullPageIndex = -1;
+  cancelViewerLoad();
+  viewerPrefetched = [];
   fullPageImg.src = '';
   if (returnIndex >= 0 && returnIndex < imageList.length) {
     selectedIndexes.clear();

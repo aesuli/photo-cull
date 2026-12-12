@@ -425,6 +425,11 @@ class PhotoCullingApp:
 
     THUMB_MAX_SIZE = (400, 400) 
     THUMB_QUALITY = 85
+    PREVIEW_SIZES = (1600, 2560, 3840)      # long-edge buckets the viewer can ask for
+    PREVIEW_DEFAULT_SIZE = 2560
+    PREVIEW_QUALITY = 88
+    PREVIEW_CACHE_MAX_BYTES = 2 * 1024 ** 3  # oldest previews are evicted beyond this
+    PREVIEW_PRUNE_EVERY = 25                 # check the cache size every N generated previews
     METADATA_WORKERS = 4
     WARMUP_WORKERS = 2
     WARMUP_LIMIT = 5000
@@ -437,6 +442,11 @@ class PhotoCullingApp:
         self.db_path = self.data_dir / ".ratings.db"
         self.cache_dir = self.data_dir / ".cache"
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.preview_dir = self.data_dir / ".previews"
+        self.preview_dir.mkdir(parents=True, exist_ok=True)
+        self._preview_counter = 0
+        self._prune_lock = threading.Lock()
+        self._preview_counter_lock = threading.Lock()
         cpus = os.cpu_count() or 4
         self._thumb_slots = threading.BoundedSemaphore(max(2, min(8, cpus)))
         self._thumb_locks = [threading.Lock() for _ in range(64)]
@@ -796,55 +806,133 @@ class PhotoCullingApp:
         for load_id in stale_ids:
             self._load_progress.pop(load_id, None)
 
+    def _cache_path(self, root: Path, abs_path: Path, suffix: str = "") -> Path:
+        """Cache file for abs_path under root. The original extension is kept in the name, so
+        a.jpg and a.png in one folder do not share (and overwrite) the same cache entry."""
+        rel = abs_path.relative_to(self.base_dir)
+        return root / rel.with_name(f"{rel.name}{suffix}.jpg")
+
     def _thumb_path(self, abs_path: Path) -> Path:
         """Return where the (always JPEG) thumbnail for abs_path lives in the cache."""
-        rel = abs_path.relative_to(self.base_dir)
-        return (self.cache_dir / rel).with_suffix(".jpg")
+        return self._cache_path(self.cache_dir, abs_path)
 
-    def _ensure_thumbnail(self, abs_path: Path):
-        """Return the cached thumbnail path, generating or refreshing it when needed."""
-        thumb = self._thumb_path(abs_path)
+    def _preview_path(self, abs_path: Path, size: int) -> Path:
+        return self._cache_path(self.preview_dir, abs_path, f".{size}")
+
+    def _ensure_cached(self, abs_path: Path, dest: Path, render) -> Path:
+        """Return `dest`, calling render(abs_path, dest) first when it is missing or older than the source."""
         try:
             source_mtime = abs_path.stat().st_mtime
         except OSError:
-            return thumb
+            return dest
 
         def is_fresh() -> bool:
             try:
-                return thumb.stat().st_mtime >= source_mtime
+                return dest.stat().st_mtime >= source_mtime
             except OSError:
                 return False
 
         if is_fresh():
-            return thumb
+            return dest
 
         # One generator per file at a time (striped locks), and a global cap on concurrent decodes.
-        with self._thumb_locks[hash(thumb) % len(self._thumb_locks)]:
+        with self._thumb_locks[hash(dest) % len(self._thumb_locks)]:
             if is_fresh():
-                return thumb
+                return dest
             with self._thumb_slots:
-                self._generate_thumbnail(abs_path, thumb)
-        return thumb
+                render(abs_path, dest)
+        return dest
 
-    def _generate_thumbnail(self, abs_path: Path, thumb: Path):
-        tmp = thumb.with_name(f"{thumb.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
+    def _ensure_thumbnail(self, abs_path: Path) -> Path:
+        """Return the cached thumbnail path, generating or refreshing it when needed."""
+        return self._ensure_cached(abs_path, self._thumb_path(abs_path), self._generate_thumbnail)
+
+    def _ensure_preview(self, abs_path: Path, size: int):
+        """Return a cached screen-sized JPEG, or None when the original should be served instead
+        (animated GIFs, and images that are not larger than the requested size)."""
+        if abs_path.suffix.lower() == ".gif":
+            return None
+        dest = self._preview_path(abs_path, size)
+        self._ensure_cached(abs_path, dest, lambda a, d: self._generate_preview(a, d, size))
+        return dest if dest.is_file() else None
+
+    def _render_jpeg(self, abs_path: Path, dest: Path, max_size: tuple, quality: int,
+                     keep_icc: bool = False, only_if_larger: bool = False) -> bool:
+        """Write a downscaled JPEG of abs_path to dest atomically. Returns True if written."""
+        tmp = dest.with_name(f"{dest.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
         try:
-            thumb.parent.mkdir(parents=True, exist_ok=True)
+            dest.parent.mkdir(parents=True, exist_ok=True)
             with Image.open(abs_path) as img:
+                if only_if_larger and img.width <= max_size[0] and img.height <= max_size[1]:
+                    return False
+                icc = img.info.get("icc_profile") if keep_icc else None
                 # Shrink first: for JPEG this lets the decoder work at reduced scale (DCT scaling).
-                # Rotating afterwards touches ~400px instead of the full-resolution frame.
-                img.thumbnail(self.THUMB_MAX_SIZE, Image.LANCZOS)
+                # Rotating afterwards touches the small image instead of the full-resolution frame.
+                img.thumbnail(max_size, Image.LANCZOS)
                 img = ImageOps.exif_transpose(img)
                 if img.mode not in ("RGB", "L"):
                     img = img.convert("RGB")
-                img.save(tmp, format="JPEG", quality=self.THUMB_QUALITY)
-            os.replace(tmp, thumb)
+                    icc = None   # the profile described the original colour mode
+                save_args = {"format": "JPEG", "quality": quality}
+                if icc:
+                    save_args["icc_profile"] = icc
+                img.save(tmp, **save_args)
+            os.replace(tmp, dest)
+            return True
         except Exception as exc:
-            cherrypy.log(f"Thumbnail error for {abs_path}: {exc}")
+            cherrypy.log(f"Image render error for {abs_path}: {exc}")
+            return False
+        finally:
             try:
                 tmp.unlink()
             except OSError:
                 pass
+
+    def _generate_thumbnail(self, abs_path: Path, thumb: Path):
+        self._render_jpeg(abs_path, thumb, self.THUMB_MAX_SIZE, self.THUMB_QUALITY)
+
+    def _generate_preview(self, abs_path: Path, dest: Path, size: int):
+        written = self._render_jpeg(
+            abs_path, dest, (size, size), self.PREVIEW_QUALITY, keep_icc=True, only_if_larger=True
+        )
+        if written:
+            with self._preview_counter_lock:
+                self._preview_counter += 1
+                due = self._preview_counter % self.PREVIEW_PRUNE_EVERY == 1
+            if due:
+                threading.Thread(target=self._prune_previews, name="preview-prune", daemon=True).start()
+
+    def _prune_previews(self):
+        """Evict the least recently used previews once the cache exceeds its size cap."""
+        if not self._prune_lock.acquire(blocking=False):
+            return
+        try:
+            files = []
+            total = 0
+            for root, _dirs, names in os.walk(self.preview_dir):
+                for name in names:
+                    if not name.endswith(".jpg"):
+                        continue
+                    path = os.path.join(root, name)
+                    try:
+                        st = os.stat(path)
+                    except OSError:
+                        continue
+                    files.append((st.st_mtime, st.st_size, path))
+                    total += st.st_size
+            if total <= self.PREVIEW_CACHE_MAX_BYTES:
+                return
+            target = self.PREVIEW_CACHE_MAX_BYTES * 0.8
+            for _mtime, size, path in sorted(files):
+                try:
+                    os.remove(path)
+                except OSError:
+                    continue
+                total -= size
+                if total <= target:
+                    break
+        finally:
+            self._prune_lock.release()
 
     def _start_thumbnail_warmup(self, image_entries: list):
         """Pre-generate missing thumbnails of the folder just opened, in the background.
@@ -1073,44 +1161,64 @@ class PhotoCullingApp:
 </body>
 </html>"""
 
-    @cherrypy.expose
-    def photo(self, path):
-        """Serve the original full-resolution photo."""
+    def _image_for_request(self, path: str) -> Path:
         try:
             abs_path = safe_join(self.base_dir, path)
         except ValueError:
             raise cherrypy.HTTPError(403, "Forbidden")
-
         if not abs_path.is_file() or not is_image_file(abs_path):
             raise cherrypy.HTTPError(404, "Not Found")
+        return abs_path
 
-        return cherrypy_static.serve_file(
-            str(abs_path), disposition="inline"
+    @staticmethod
+    def _set_cache_headers(versioned: bool):
+        # Clients put the file's mtime in `v`, so a versioned URL never changes content.
+        cherrypy.response.headers["Cache-Control"] = (
+            "private, max-age=31536000, immutable" if versioned else "no-cache"
         )
+
+    @cherrypy.expose
+    def photo(self, path, v=""):
+        """Serve the original full-resolution photo."""
+        abs_path = self._image_for_request(path)
+        self._set_cache_headers(bool(v))
+        return cherrypy_static.serve_file(str(abs_path), disposition="inline")
+
+    @cherrypy.expose
+    def preview(self, path, v="", w=""):
+        """
+        Serve a screen-sized JPEG of the photo for the full-page viewer.
+        `w` is the long-edge size the client wants; it is rounded up to one of PREVIEW_SIZES.
+        Photos that are not larger than that (and GIFs) are served as the original.
+        """
+        abs_path = self._image_for_request(path)
+        try:
+            wanted = int(w)
+        except (TypeError, ValueError):
+            wanted = self.PREVIEW_DEFAULT_SIZE
+        size = next((s for s in self.PREVIEW_SIZES if s >= wanted), self.PREVIEW_SIZES[-1])
+
+        preview_path = self._ensure_preview(abs_path, size)
+        self._set_cache_headers(bool(v))
+        if preview_path is None:
+            return cherrypy_static.serve_file(str(abs_path), disposition="inline")
+        try:
+            os.utime(preview_path)   # mark as recently used for eviction
+        except OSError:
+            pass
+        return cherrypy_static.serve_file(str(preview_path), disposition="inline")
 
     @cherrypy.expose
     def thumb(self, path, v=""):
         """
         Serve a cached thumbnail, generating it on-demand.
         URL: /thumb?path=relative/path/to/file&v=<file mtime>
-        The client passes the file's mtime as `v`, so a given URL never changes
-        content and can be cached by the browser indefinitely.
         """
-        try:
-            abs_path = safe_join(self.base_dir, path)
-        except ValueError:
-            raise cherrypy.HTTPError(403, "Forbidden")
-
-        if not abs_path.is_file() or not is_image_file(abs_path):
-            raise cherrypy.HTTPError(404, "Not Found")
-
+        abs_path = self._image_for_request(path)
         thumb_path = self._ensure_thumbnail(abs_path)
         if not thumb_path.is_file():
             raise cherrypy.HTTPError(404, "Thumbnail unavailable")
-
-        cherrypy.response.headers["Cache-Control"] = (
-            "private, max-age=31536000, immutable" if v else "no-cache"
-        )
+        self._set_cache_headers(bool(v))
         return cherrypy_static.serve_file(str(thumb_path), disposition="inline")
 
 def create_app(base_dir: Path, data_dir: Path) -> cherrypy.Application:
