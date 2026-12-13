@@ -28,7 +28,7 @@ await key('5'); await sleep(500);
 const sticky = await state();
 check('rating keeps the image where it is', sticky.names[2] === target && sticky.ratings[2] === '5');
 check('stale badge shown after the edit', sticky.stale);
-await key('v'); await sleep(300);
+await key('V', { shiftKey: true }); await sleep(300);
 const refreshed = await state();
 check('refresh re-sorts and clears the badge', refreshed.names[0] === target && !refreshed.stale);
 
@@ -37,7 +37,7 @@ await ev(`{const f=document.getElementById('rating-filter'); f.value='gte:4'; f.
 check('rating filter 4+ shows the rated image', (await state()).n === 1);
 await ev(`selectOnly(0); activeIndex=0; setRatingForSelection('')`); await sleep(500);
 check('unrating under a filter keeps it visible', (await state()).n === 1);
-await key('v'); await sleep(200);
+await key('V', { shiftKey: true }); await sleep(200);
 check('refresh then hides it', (await state()).n === 0);
 await ev(`{const f=document.getElementById('rating-filter'); f.value=''; f.dispatchEvent(new Event('change'));}`);
 
@@ -48,8 +48,17 @@ await ev(`window.confirm=()=>true; assignBinding('rate-clear','1'); 0`);
 check('accepted conflict reassigns the key', await ev(`bindingFor(actionById('rate-clear'))==='1' && !bindingFor(actionById('rate-1'))`));
 check('actions declare their context', await ev(`contextOf(actionById('toggle-counter'))==='viewer' && contextOf(actionById('select-all'))==='grid'`));
 
+// Default shortcuts: no clashes within a context, none reserved by the browser, and letters need Shift.
+check('default shortcuts do not clash', await ev(`(() => { const seen = new Map(); for (const a of ACTIONS) { if (!a.defaultKey) continue; for (const o of (seen.get(a.defaultKey) || [])) if (contextsOverlap(a, o)) return false; seen.set(a.defaultKey, [...(seen.get(a.defaultKey) || []), a]); } return true; })()`));
+check('defaults avoid browser-reserved combos', await ev(`ACTIONS.every((a) => !BROWSER_RESERVED.has(a.defaultKey) && !RESERVED_KEYS.has(a.defaultKey))`));
+check('no plain-letter defaults (kept free for tags)', await ev(`ACTIONS.every((a) => !/^[a-z]$/.test(a.defaultKey))`));
+check('Shift+T opens tag management, Shift+L is theme', await ev(`bindingFor(actionById('tags-dialog'))==='Shift+t' && bindingFor(actionById('toggle-theme'))==='Shift+l' && bindingFor(actionById('sort-secondary'))==='Alt+Shift+s'`));
+await key('T', { shiftKey: true }); await sleep(200);
+check('Shift+T key opens the tags dialog', await ev(`!document.getElementById('tags-modal').classList.contains('hidden')`));
+await key('Escape'); await sleep(200);
+
 // Top-bar tooltips show the current shortcut and follow rebinding.
-check('tooltip shows default shortcut', await ev(`document.getElementById('rating-toggle').title.endsWith('(R)')`));
+check('tooltip shows default shortcut', await ev(`document.getElementById('rating-toggle').title.endsWith('(Shift+R)')`));
 await ev(`window.confirm=()=>true; assignBinding('toggle-ratings','Ctrl+q'); 0`);
 check('tooltip follows a rebind', await ev(`document.getElementById('rating-toggle').title.endsWith('(Ctrl+Q)')`));
 await ev(`assignBinding('toggle-ratings',''); 0`);
