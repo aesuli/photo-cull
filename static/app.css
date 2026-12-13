@@ -233,6 +233,7 @@ body {
 }
 
 #sidebar-toggle,
+#tags-btn,
 #theme-toggle,
 #fit-toggle,
 #sort-toggle,
@@ -253,6 +254,7 @@ body {
 }
 
 #sidebar-toggle:hover,
+#tags-btn:hover,
 #theme-toggle:hover,
 #fit-toggle:hover,
 #sort-toggle:hover,

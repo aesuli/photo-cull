@@ -322,7 +322,7 @@ function cycleSecondarySortMode() {
 function setInfoOverlayVisible(visible) {
   infoOverlayVisible = Boolean(visible);
   grid.dataset.showInfo = infoOverlayVisible ? 'true' : 'false';
-  infoBtn.textContent = infoOverlayVisible ? 'No Info' : 'Show Info';
+  infoBtn.textContent = infoOverlayVisible ? 'Info: On' : 'Info: Off';
   applyFullPageOverlayVisibility();
 }
 
@@ -334,7 +334,7 @@ function initInfoOverlay() {
 function setRatingsOverlayVisible(visible) {
   ratingsOverlayVisible = Boolean(visible);
   grid.dataset.showRatings = ratingsOverlayVisible ? 'true' : 'false';
-  ratingBtn.textContent = ratingsOverlayVisible ? 'Hide Ratings' : 'Show Ratings';
+  ratingBtn.textContent = ratingsOverlayVisible ? 'Ratings: On' : 'Ratings: Off';
   applyFullPageOverlayVisibility();
 }
 
@@ -347,15 +347,15 @@ function setExifOverlayVisible(visible) {
 function setGroupSeparatorsVisible(visible) {
   groupSeparatorsVisible = Boolean(visible);
   if (groupBtn) {
-    groupBtn.textContent = groupSeparatorsVisible ? 'Hide Groups' : 'Show Groups';
+    groupBtn.textContent = groupSeparatorsVisible ? 'Groups: On' : 'Groups: Off';
   }
 }
 
 function setIncludeSubdirectories(visible) {
   includeSubdirectories = Boolean(visible);
   directoryScopeBtn.textContent = includeSubdirectories
-    ? 'Include subdirectories'
-    : 'Current directory';
+    ? 'Scope: Subdirectories'
+    : 'Scope: Current folder';
   directoryScopeBtn.setAttribute('aria-pressed', String(includeSubdirectories));
 }
 
@@ -435,7 +435,7 @@ function initExifOverlay() {
 
 function setFitMode(mode) {
   fitMode = mode === 'fit' ? 'fit' : 'fill';
-  fitBtn.textContent = fitMode === 'fill' ? 'Fit' : 'Fill';
+  fitBtn.textContent = fitMode === 'fill' ? 'View: Fill' : 'View: Fit';
   grid.dataset.fitMode = fitMode;
 }
 
@@ -444,16 +444,29 @@ function initFitMode() {
   setFitMode(savedMode || 'fill');
 }
 
-function applyTheme(theme) {
-  document.body.dataset.theme = theme;
-  themeBtn.textContent = theme === 'dark' ? 'Light' : 'Dark';
+const THEME_CYCLE = ['light', 'dark', 'system'];
+const THEME_LABELS = { light: 'Theme: Light', dark: 'Theme: Dark', system: 'Theme: System' };
+const systemDarkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+let themeSetting = 'system';
+
+// themeSetting is the user's choice (light/dark/system); body[data-theme] is the resolved light/dark.
+function applyTheme(setting) {
+  themeSetting = THEME_CYCLE.includes(setting) ? setting : 'system';
+  const resolved = themeSetting === 'system'
+    ? (systemDarkQuery && systemDarkQuery.matches ? 'dark' : 'light')
+    : themeSetting;
+  document.body.dataset.theme = resolved;
+  themeBtn.textContent = THEME_LABELS[themeSetting];
+}
+
+function cycleTheme() {
+  applyTheme(THEME_CYCLE[(THEME_CYCLE.indexOf(themeSetting) + 1) % THEME_CYCLE.length]);
+  prefSet('theme', themeSetting);
 }
 
 function initTheme() {
-  const savedTheme = prefGet('theme');
-  const systemDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-  const theme = savedTheme || (systemDark ? 'dark' : 'light');
-  applyTheme(theme);
+  applyTheme(prefGet('theme') || 'system');
+  if (systemDarkQuery) systemDarkQuery.addEventListener('change', () => applyTheme(themeSetting));
 }
 
 function setHelpVisible(visible) {
@@ -2180,12 +2193,8 @@ const ACTIONS = [
   { id: 'toggle-zoom', group: 'View', context: 'viewer', label: 'Toggle 1:1 zoom (full-page view)', defaultKey: 'Shift+z', run: () => toggleZoom() },
   { id: 'toggle-fit', group: 'View', label: 'Toggle fit/fill image mode', defaultKey: 'f',
     run: () => { setFitMode(fitMode === 'fill' ? 'fit' : 'fill'); prefSet('fitMode', fitMode); } },
-  { id: 'toggle-theme', group: 'View', label: 'Toggle light/dark theme', defaultKey: 't',
-    run: () => {
-      const next = document.body.dataset.theme === 'light' ? 'dark' : 'light';
-      applyTheme(next);
-      prefSet('theme', next);
-    } },
+  { id: 'toggle-theme', group: 'View', label: 'Cycle theme (light / dark / system)', defaultKey: 't',
+    run: () => cycleTheme() },
   { id: 'toggle-sidebar', group: 'View', label: 'Show/hide directories sidebar', defaultKey: 'd', run: () => toggleSidebarVisibility() },
   { id: 'toggle-scope', group: 'View', context: 'grid', label: 'Toggle current directory / include subdirectories', defaultKey: 'a', run: () => toggleDirectoryScope() },
   { id: 'sort-primary', group: 'View', context: 'grid', label: 'Cycle primary sort mode', defaultKey: 's', run: () => cycleSortMode() },
@@ -2265,9 +2274,24 @@ function rebuildKeyIndex() {
     keyIndex.get(combo).push(action);
   }
   renderHelp();
+  // Top-bar tooltips always show the current binding, so this runs after every binding change.
   const hint = (id) => { const c = formatCombo(bindingFor(actionById(id))); return c ? ` (${c})` : ''; };
-  downloadBtn.title = `Download selected images${hint('download')}`;
-  directoryScopeBtn.title = `Include subdirectories${hint('toggle-scope')}`;
+  const tips = [
+    [fitBtn, 'Toggle fill / fit image mode', 'toggle-fit'],
+    [infoBtn, 'Toggle filename and date-time overlay', 'toggle-info'],
+    [ratingBtn, 'Toggle ratings and tags overlay', 'toggle-ratings'],
+    [directoryScopeBtn, 'Toggle current folder / include subdirectories', 'toggle-scope'],
+    [sortBtn, 'Cycle primary sort mode', 'sort-primary'],
+    [sort2Btn, 'Cycle secondary sort mode', 'sort-secondary'],
+    [groupBtn, 'Toggle group separators', 'toggle-groups'],
+    [staleBadge, 'Filters or sorting no longer match the edited images. Click to refresh the view', 'refresh-view'],
+    [tagsBtn, 'Manage tags', 'tags-dialog'],
+    [downloadBtn, 'Download selected images', 'download'],
+    [themeBtn, 'Cycle theme: light, dark, system', 'toggle-theme'],
+    [helpBtn, 'Show help and shortcuts', 'help'],
+    [sidebarBtn, 'Toggle directory tree', 'toggle-sidebar'],
+  ];
+  for (const [el, text, id] of tips) if (el) el.title = text + hint(id);
   renderBindingUIs();
   if (typeof updateStaleBadge === 'function' && staleBadge) updateStaleBadge();
 }
@@ -2987,12 +3011,7 @@ sidebar.addEventListener('click', () => {
 });
 
 /* ── Theme toggle ───────────────────────────────────────────── */
-themeBtn.addEventListener('click', () => {
-  const current = document.body.dataset.theme === 'light' ? 'light' : 'dark';
-  const next = current === 'dark' ? 'light' : 'dark';
-  applyTheme(next);
-  prefSet('theme', next);
-});
+themeBtn.addEventListener('click', cycleTheme);
 
 /* ── Columns control ────────────────────────────────────────── */
 colsInput.addEventListener('change', () => setColumns(parseInt(colsInput.value, 10) || 4));

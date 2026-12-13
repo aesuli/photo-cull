@@ -48,6 +48,13 @@ await ev(`window.confirm=()=>true; assignBinding('rate-clear','1'); 0`);
 check('accepted conflict reassigns the key', await ev(`bindingFor(actionById('rate-clear'))==='1' && !bindingFor(actionById('rate-1'))`));
 check('actions declare their context', await ev(`contextOf(actionById('toggle-counter'))==='viewer' && contextOf(actionById('select-all'))==='grid'`));
 
+// Top-bar tooltips show the current shortcut and follow rebinding.
+check('tooltip shows default shortcut', await ev(`document.getElementById('rating-toggle').title.endsWith('(R)')`));
+await ev(`window.confirm=()=>true; assignBinding('toggle-ratings','Ctrl+q'); 0`);
+check('tooltip follows a rebind', await ev(`document.getElementById('rating-toggle').title.endsWith('(Ctrl+Q)')`));
+await ev(`assignBinding('toggle-ratings',''); 0`);
+check('tooltip drops an unassigned shortcut', await ev(`!document.getElementById('rating-toggle').title.includes('(')`));
+
 // Bindings are stored on the server.
 await ev(`userBindings={}; assignBinding('tag:best','Ctrl+w'); flushPrefs(); 0`); await sleep(800);
 const settings = await ev(`fetch('/api/settings').then(r=>r.text())`);

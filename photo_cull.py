@@ -977,13 +977,13 @@ class PhotoCullingApp:
         </span>
     <label for="cols-input">Columns:</label>
     <input type="number" id="cols-input" min="1" max="20" value="4">
-        <button id="fit-toggle" title="Toggle fill and fit image mode">Fit</button>
+        <button id="fit-toggle" title="Toggle fill / fit image mode">View: Fill</button>
+        <button id="info-toggle" title="Toggle image info overlay">Info: Off</button>
+        <button id="rating-toggle" title="Toggle image ratings overlay">Ratings: Off</button>
+        <button id="directory-scope-toggle" title="Include subdirectories (A)">Scope: Current folder</button>
         <button id="sort-toggle" title="Cycle sort mode">Sort: Name</button>
         <button id="sort2-toggle" title="Cycle secondary sort mode">Then: Name</button>
-        <button id="info-toggle" title="Toggle image info overlay">Show Info</button>
-        <button id="rating-toggle" title="Toggle image ratings overlay">Show Ratings</button>
-        <button id="group-toggle" title="Show/hide rating group separators">Hide Groups</button>
-        <button id="directory-scope-toggle" title="Include subdirectories (A)">Current directory</button>
+        <button id="group-toggle" title="Show/hide rating group separators">Groups: On</button>
         <label id="group-date-wrap" for="group-date-interval" title="Grouping interval when main sort is date/time">
             Group Date:
             <select id="group-date-interval">
@@ -1001,8 +1001,8 @@ class PhotoCullingApp:
         <select id="tag-filter" title="Filter images by tag"></select>
         <button id="stale-badge" class="hidden" title="Filters or sorting no longer match the edited images. Click to refresh the view."></button>
         <button id="tags-btn" title="Manage tags">Tags</button>
-        <button id="theme-toggle" title="Toggle light and dark theme">Theme</button>
-                <button id="download-btn" title="Download selected images (Z)">Download</button>
+        <button id="download-btn" title="Download selected images (Z)">Download</button>
+        <button id="theme-toggle" title="Cycle theme: light, dark, system">Theme: System</button>
         <button id="help-toggle" title="Show help and shortcuts">?</button>
     <button id="sidebar-toggle" title="Toggle directory tree">Directories &#9776;</button>
   </header>
