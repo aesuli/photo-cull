@@ -3110,6 +3110,10 @@ function showSearchResults(label, items, reviewTag = '') {
   searchQuery = label;
   suggestTag = reviewTag;
   suggestActions.classList.toggle('hidden', !reviewTag);
+  if (reviewTag) {
+    document.getElementById('suggest-accept').textContent = `Tag selected “${reviewTag}”`;
+    document.getElementById('suggest-reject').textContent = `Not “${reviewTag}”`;
+  }
   imageList = filterImages(allImages);
   markPhotoStatsDirty();
   setDefaultSelection();
@@ -3176,7 +3180,7 @@ function aiReviewTag(tag) {
   closeTagsDialog();
   tagFilter = '';                    // the tag filter would hide every candidate
   tagFilterSelect.value = '';
-  aiRunSearch(`/api/ai_suggest?tag=${encodeURIComponent(tag)}&${aiScopeParams()}`, `Suggested for “${tag}”`, tag);
+  aiRunSearch(`/api/ai_suggest?tag=${encodeURIComponent(tag)}&${aiScopeParams()}`, `Suggestions for “${tag}”`, tag);
 }
 
 function dropFromSuggestions(paths) {

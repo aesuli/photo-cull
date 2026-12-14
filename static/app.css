@@ -1146,6 +1146,7 @@ input[type="color"] {
 #ai-search-form.hidden, #ai-similar-btn.hidden, #search-badge.hidden, #ai-btn.hidden,
 #suggest-actions.hidden, #people-btn.hidden, #person-filter.hidden { display: none; }
 #suggest-actions { display: inline-flex; gap: 4px; }
+#results-bar { display: inline-flex; align-items: center; gap: 4px; }
 #ai-search-input {
   width: 15rem;
   background: var(--bg-control);

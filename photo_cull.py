@@ -1312,16 +1312,18 @@ class PhotoCullingApp:
         <select id="person-filter" class="hidden" title="Filter images by recognised person"></select>
         <button id="stale-badge" class="hidden" title="Filters or sorting no longer match the edited images. Click to refresh the view."></button>
         <button id="tags-btn" title="Manage tags">Tags</button>
+        <span id="results-bar">
+            <button id="search-badge" class="hidden" title="Leave the search results and go back to the folder"></button>
+            <span id="suggest-actions" class="hidden">
+                <button id="suggest-accept" type="button" title="Add the tag to the selected photos">Tag selected</button>
+                <button id="suggest-reject" type="button" title="Remove the selected photos from these suggestions; they will not be suggested for this tag again">Not this tag</button>
+            </span>
+        </span>
         <form id="ai-search-form" class="hidden" autocomplete="off">
             <input id="ai-search-input" type="search" maxlength="300" placeholder="Search photos, any language (/)" title="Describe what you look for, e.g. &quot;a red motorcycle&quot; (/)">
             <button type="submit" id="ai-search-btn" title="Search the current folder scope">Search</button>
         </form>
         <button id="ai-similar-btn" class="hidden" title="Find photos similar to the active photo">Similar</button>
-        <span id="suggest-actions" class="hidden">
-            <button id="suggest-accept" type="button" title="Add the tag to the selected photos">Accept selected</button>
-            <button id="suggest-reject" type="button" title="Do not suggest the selected photos for this tag again">Reject selected</button>
-        </span>
-        <button id="search-badge" class="hidden" title="Leave the search results and go back to the folder"></button>
         <button id="people-btn" class="hidden" title="Face recognition and people profiles">People</button>
         <button id="ai-btn" class="hidden" title="AI index and settings">AI</button>
         <button id="download-btn" title="Download selected images (Z)">Download</button>
