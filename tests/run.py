@@ -62,7 +62,7 @@ def find_browser():
 
 def run_backend():
     ok = True
-    for pattern in ("test_backend.py", "test_ai.py"):
+    for pattern in ("test_backend.py", "test_ai.py", "test_faces.py"):
         suite = unittest.defaultTestLoader.discover(str(HERE), pattern=pattern)
         ok = unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful() and ok
     return ok

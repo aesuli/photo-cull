@@ -61,7 +61,9 @@ jobs:
 
       - name: Run AI/edition tests
         shell: bash
-        run: python tests/test_ai.py
+        run: |
+          python tests/test_ai.py
+          python tests/test_faces.py
 
       - name: Build executable
         shell: bash
@@ -82,6 +84,7 @@ jobs:
           ai = os.environ["PHOTOCULL_EDITION"] == "ai"
           assert d["edition"] == ("ai" if ai else "lite"), d
           assert d["available"] == ai, d
+          assert d.get("faces", False) == ai, d          # OpenCV face models support is bundled
           PY
 
       - name: Package

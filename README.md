@@ -32,6 +32,7 @@ Photo Cull is released in two editions, built from the same code:
 | Free-text photo search (any language) | no | yes |
 | Find similar photos | no | yes |
 | Tag suggestions learned from your tagging | no | yes |
+| Face recognition with named profiles | no | yes |
 | Size | ~25 MB | ~70-300 MB, plus a model downloaded on first use |
 
 The AI edition adds a **Search** box, a **Similar** button and an **AI** dialog to the top bar (nothing AI-related is shown in the Lite edition).
@@ -39,6 +40,7 @@ The AI edition adds a **Search** box, a **Similar** button and an **AI** dialog 
 - **Free-text search**: describe a photo in your own language ("una moto rossa", "a christmas scene", "two persons playing cards") and the photos of the current folder scope are ranked by relevance. Press `/` to jump to the search box. Leave the results with the blue badge in the top bar. Results are in relevance order; sorting and grouping are not applied.
 - **Similar**: ranks the photos by visual similarity to the active (or full-page) photo.
 - **Tag suggestions**: for each tag, a classifier is trained on the indexed photos that already have it (at least 3) and proposes more in the current folder scope. Pick a tag in the tag filter and press **Suggest**, or use *Analyze all tags* in the *AI* dialog to see the number of candidates for every tag. In the review view select photos and press **Accept selected** (adds the tag) or **Reject selected** (never proposed again for that tag); the usual tag shortcuts work too. Training takes about a second and nothing is stored but the rejections.
+- **People (face recognition)**: the *People* button opens the face dialog. *Detect faces* finds every face in the library (YuNet) and computes a 128-number signature for each (SFace), both from the OpenCV model zoo (Apache-2.0, ~40 MB downloaded on first use, run on the CPU, a few photos per second per core). Similar faces are put into **groups**; type a name next to a group and press *Assign* to create a **profile**. Every other face resembling a profile's confirmed faces is assigned to it automatically and flagged *to verify* (dashed border in the profile view), where you can *Confirm* or press *Not this person* (that face is never matched to that profile again). Profiles can be renamed, merged and deleted. Recognised people show as chips on the photos, and the **Person** filter in the top bar (or *Show photos* in a profile) lists a person's photos. Faces are stored in `.ratings.db` and small face thumbnails in `.faces/`.
 - **Indexing**: open the *AI* dialog and start the index. The first time, the model is downloaded into `<data dir>/.models/`. Indexing runs in the background, can be stopped, and later runs only process new or changed photos. Vectors are stored in `.ratings.db`.
 - **Models**: *NLLB-CLIP SigLIP base* (default with a GPU; 200 languages, best quality) or *XLM-Roberta ViT-B/32* (default on CPU; lighter, about 100 languages). Both are open ONNX exports from the Immich project, run with ONNX Runtime (no PyTorch).
 - **GPU**: detected automatically (Windows: DirectML, any DirectX 12 GPU; Linux: CUDA 12 + cuDNN 9 must be installed, otherwise CPU; macOS: CoreML). Tick *Force CPU* in the dialog to disable it. As a rough guide, a mid-range GPU indexes ~50 photos/s, so 100k photos take about half an hour; a CPU is ~10x slower.
@@ -68,7 +70,8 @@ Photo Cull stores app data outside your original photo files:
 
 - `.ratings.db`: SQLite database of ratings, tags and cached metadata.
 - `.cache/`: generated JPEG thumbnails.
-- `.models/`: AI edition only, the downloaded search models.
+- `.models/`: AI edition only, the downloaded search and face models.
+- `.faces/`: AI edition only, cached face thumbnails.
 - `.previews/`: screen-sized JPEGs shown in the full-page viewer (created on demand, capped at 2 GB, least recently used are evicted first).
 
 By default, storage location depends on how you launch the app:

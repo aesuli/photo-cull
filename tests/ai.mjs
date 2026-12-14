@@ -41,4 +41,39 @@ if (status.available) {
   await ev(`document.getElementById('search-badge').click()`);
   check('suggestion actions hidden after leaving', await waitFor(`document.getElementById('suggest-actions').classList.contains('hidden') && !suggestTag`));
 }
+
+if (status.faces) {
+  await waitFor(`!searchQuery && imageList.length>=3 && grid.dataset.loading==='false'`);
+  check('People button visible', await ev(`!document.getElementById('people-btn').classList.contains('hidden')`));
+  // Person filter and chips (people come with the image items).
+  const first = await ev(`allImages[0].name`);
+  await ev(`peopleList=[{id:1,name:'Ann'}]; refreshPersonFilterOptions(); allImages[0].people=['Ann']; personFilter='Ann'; refreshView();`);
+  check('person filter keeps only that person', await ev(`imageList.length===1 && imageList[0].name===${JSON.stringify(first)}`));
+  check('person chip rendered', await waitFor(`document.querySelectorAll('.cell .person-chip').length===1 && document.querySelector('.person-chip').textContent.includes('Ann')`));
+  await ev(`personFilter=''; allImages[0].people=[]; peopleList=[]; refreshPersonFilterOptions(); refreshView();`);
+  check('person filter hidden without profiles', await ev(`document.getElementById('person-filter').classList.contains('hidden')`));
+
+  // People dialog against stubbed endpoints: groups can be named, profiles reviewed.
+  await ev(`window.__faceCalls=[]; window.__realFetch=window.fetch;
+    const json=(o)=>Promise.resolve(new Response(JSON.stringify(o),{status:200,headers:{'Content-Type':'application/json'}}));
+    window.fetch=(u,o)=>{ u=String(u);
+      if(u.includes('/api/faces_status')) return json({state:'idle',message:'',progress:{done:0,total:0},modelsReady:true,faces:9,photos:5,people:1,groups:1,toCheck:1});
+      if(u.includes('/api/faces_people')) return json([{id:1,name:'Ann',faces:3,photos:3,toCheck:1,sample:11}]);
+      if(u.includes('/api/faces_groups')) return json([{cluster:7,size:4,faces:[21,22,23]}]);
+      if(u.includes('/api/faces_of')) return json([{id:11,path:'a.jpg',confirmed:true},{id:12,path:'b.jpg',confirmed:false}]);
+      if(u.includes('/api/faces_edit')){ window.__faceCalls.push(o.body); return json({ok:true}); }
+      if(u.includes('/api/face_crop')) return Promise.resolve(new Response('',{status:404}));
+      return window.__realFetch(u,o); }; 0`);
+  await ev(`document.getElementById('people-btn').click()`);
+  check('people dialog lists profiles and groups', await waitFor(`document.querySelectorAll('.person-row').length===1 && document.querySelectorAll('.group-row').length===1 && document.getElementById('people-summary').textContent.includes('9 faces')`));
+  check('profile shows its to-verify badge', await ev(`document.querySelector('.person-row .verify').textContent.includes('1')`));
+  await ev(`const r=document.querySelector('.group-row'); r.querySelector('input').value='Bob'; r.querySelector('button').click()`);
+  check('assigning a group sends cluster and name', await waitFor(`window.__faceCalls.length===1`) && (await ev(`window.__faceCalls[0]`)).includes('"cluster":7') && (await ev(`window.__faceCalls[0]`)).includes('"name":"Bob"'));
+  await ev(`document.querySelector('.person-row').click()`);
+  check('profile view shows faces, unconfirmed marked', await waitFor(`document.querySelectorAll('#person-faces .face').length===2 && document.querySelectorAll('#person-faces .face.auto').length===1`));
+  await ev(`document.querySelectorAll('#person-faces .face')[1].click(); document.getElementById('person-reject').click()`);
+  check('"not this person" sends the selected face', await waitFor(`window.__faceCalls.length===2`) && (await ev(`window.__faceCalls[1]`)).includes('"unassign"') && (await ev(`window.__faceCalls[1]`)).includes('[12]'));
+  await ev(`document.getElementById('people-close').click(); window.fetch=window.__realFetch; 0`);
+  check('people dialog closes', await ev(`document.getElementById('people-modal').classList.contains('hidden')`));
+}
 await t.finish();

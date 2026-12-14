@@ -5,6 +5,7 @@ AI features for Photo Cull (only shipped in the "AI" edition).
 * A persistent embedding index (SQLite), built in the background, GPU-accelerated when possible.
 * Image-to-image similarity on the same embeddings.
 * Tag suggestions: a per-tag classifier trained on the embeddings of the photos already tagged.
+* Face recognition lives in photo_cull_faces.py (OpenCV only) and is attached as `AIService.faces`.
 
 The module is optional: photo_cull.py imports it inside try/except, so the lighter edition simply
 does not contain it. Heavy dependencies (onnxruntime, numpy, tokenizers) are imported lazily.
@@ -325,6 +326,13 @@ class AIService:
         self.thread = None
         self._matrix = None          # (model_id, paths list, float16 matrix, path->row)
         self._init_db()
+        self.faces = None
+        try:
+            import photo_cull_faces
+            if photo_cull_faces.available():
+                self.faces = photo_cull_faces.FaceService(photo_app)
+        except ImportError:
+            pass
         settings = self.app._get_settings()
         self.model_id = settings.get("ai.model") or ""
         self.force_cpu = settings.get("ai.cpu") == "1"
@@ -366,7 +374,8 @@ class AIService:
             ).fetchone()[0]
 
     def status(self) -> dict:
-        info = {"edition": EDITION, "available": self.available(), "state": self.state,
+        info = {"edition": EDITION, "available": self.available(), "faces": self.faces is not None,
+                "state": self.state,
                 "message": self.message, "progress": dict(self.progress), "error": self.engine_error}
         if not info["available"]:
             return info

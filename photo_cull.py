@@ -189,6 +189,7 @@ class ApiHandler:
             bulk_ratings = self._app._get_all_ratings()
             bulk_metadata = self._app._get_all_image_metadata()
             bulk_tags = self._app._get_all_image_tags()
+            bulk_people = self._app._get_all_image_people()
             for abs_str, key, name, _rel_dir in image_entries:
                 meta = bulk_metadata.get(key)
                 if meta is None:
@@ -203,6 +204,7 @@ class ApiHandler:
                     "mtime": meta[3],
                     "rating": bulk_ratings.get(key, ""),
                     "tags": bulk_tags.get(key, []),
+                    "people": bulk_people.get(key, []),
                 })
         except Exception as exc:
             self._app._set_load_progress(
@@ -509,6 +511,107 @@ class ApiHandler:
         ai.reject_tag(keys, tag)
         return {"ok": True, "rejected": len(keys)}
 
+    # ── Faces / people (AI edition, needs OpenCV) ──────────────────────────────────────────────
+
+    def _faces(self):
+        ai = self._app.ai
+        if ai is None or ai.faces is None:
+            raise cherrypy.HTTPError(404, "Face recognition is not available in this edition")
+        return ai.faces
+
+    @staticmethod
+    def _int(value, default=None):
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return default
+
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
+    def faces_status(self):
+        return self._faces().status()
+
+    @cherrypy.expose
+    @cherrypy.tools.json_in()
+    @cherrypy.tools.json_out()
+    def faces_index(self):
+        """Detect faces in every photo not processed yet, then group them. Payload: {}"""
+        faces = self._faces()
+        faces.start_indexing(self._app.base_dir)
+        return faces.status()
+
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
+    def faces_group(self):
+        faces = self._faces()
+        faces.start_grouping()
+        return faces.status()
+
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
+    def faces_stop(self):
+        faces = self._faces()
+        faces.stop()
+        return faces.status()
+
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
+    def faces_people(self):
+        return self._faces().people()
+
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
+    def faces_groups(self, limit="40"):
+        return self._faces().groups(limit=max(1, min(200, self._int(limit, 40))))
+
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
+    def faces_of(self, person="", offset="0", limit="120"):
+        pid = self._int(person)
+        if pid is None:
+            raise cherrypy.HTTPError(400, "Bad request")
+        return self._faces().faces_of(pid, max(0, self._int(offset, 0)), max(1, min(500, self._int(limit, 120))))
+
+    @cherrypy.expose
+    def face_crop(self, id=""):
+        """Square JPEG thumbnail of one detected face."""
+        fid = self._int(id)
+        path = self._faces().crop_path(fid) if fid is not None else None
+        if path is None:
+            raise cherrypy.HTTPError(404, "Not Found")
+        cherrypy.response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+        return cherrypy_static.serve_file(str(path), content_type="image/jpeg", disposition="inline")
+
+    @cherrypy.expose
+    @cherrypy.tools.json_in()
+    @cherrypy.tools.json_out()
+    def faces_edit(self):
+        """Edit profiles. Payload {action, ...}: assign {faceIds|cluster, personId|name}, unassign {faceIds},
+        confirm {faceIds}, rename {personId, name}, delete {personId}, merge {source, target}."""
+        faces = self._faces()
+        p = cherrypy.request.json or {}
+        action = str(p.get("action", ""))
+        ids = [i for i in (self._int(v) for v in p.get("faceIds", []) or []) if i is not None]
+        try:
+            if action == "assign":
+                pid = faces.assign(ids, self._int(p.get("cluster")), self._int(p.get("personId")), str(p.get("name", "")))
+                return {"ok": True, "personId": pid}
+            if action == "unassign":
+                faces.unassign(ids)
+            elif action == "confirm":
+                faces.confirm(ids)
+            elif action == "rename":
+                faces.rename(self._int(p.get("personId"), -1), str(p.get("name", "")))
+            elif action == "delete":
+                faces.delete(self._int(p.get("personId"), -1))
+            elif action == "merge":
+                faces.merge(self._int(p.get("source"), -1), self._int(p.get("target"), -1))
+            else:
+                raise cherrypy.HTTPError(400, "Unknown action")
+        except ValueError as exc:
+            raise cherrypy.HTTPError(409, str(exc))
+        return {"ok": True}
+
     @cherrypy.expose
     @cherrypy.tools.json_in()
     def download(self):
@@ -685,6 +788,11 @@ class PhotoCullingApp:
             result.setdefault(path, []).append(tag)
         return result
 
+    def _get_all_image_people(self) -> dict:
+        """Names of the recognised people of each photo (AI edition only)."""
+        faces = self.ai.faces if self.ai is not None else None
+        return faces.people_by_path() if faces is not None else {}
+
     def _list_tags(self) -> list[dict]:
         with sqlite3.connect(self.db_path) as con:
             rows = con.execute("SELECT name, color FROM tags ORDER BY position, name").fetchall()
@@ -742,6 +850,7 @@ class PhotoCullingApp:
         ratings = self._get_all_ratings()
         metadata = self._get_all_image_metadata()
         tags = self._get_all_image_tags()
+        people = self._get_all_image_people()
         items = []
         for key, score in ranked:
             abs_path = self.base_dir / key
@@ -755,7 +864,7 @@ class PhotoCullingApp:
                 "name": abs_path.name, "path": key.replace("\\", "/"),
                 "date": meta[0], "time": meta[1], "exif": meta[2], "mtime": meta[3],
                 "rating": ratings.get(key, ""), "tags": tags.get(key, []),
-                "score": round(score, 4),
+                "people": people.get(key, []), "score": round(score, 4),
             })
         return items
 
@@ -1191,6 +1300,7 @@ class PhotoCullingApp:
         </label>
         <select id="rating-filter" title="Filter images by rating"></select>
         <select id="tag-filter" title="Filter images by tag"></select>
+        <select id="person-filter" class="hidden" title="Filter images by recognised person"></select>
         <button id="stale-badge" class="hidden" title="Filters or sorting no longer match the edited images. Click to refresh the view."></button>
         <button id="tags-btn" title="Manage tags">Tags</button>
         <form id="ai-search-form" class="hidden" autocomplete="off">
@@ -1204,6 +1314,7 @@ class PhotoCullingApp:
             <button id="suggest-reject" type="button" title="Do not suggest the selected photos for this tag again">Reject selected</button>
         </span>
         <button id="search-badge" class="hidden" title="Leave the search results and go back to the folder"></button>
+        <button id="people-btn" class="hidden" title="Face recognition and people profiles">People</button>
         <button id="ai-btn" class="hidden" title="AI index and settings">AI</button>
         <button id="download-btn" title="Download selected images (Z)">Download</button>
         <button id="theme-toggle" title="Cycle theme: light, dark, system">Theme: System</button>
@@ -1268,6 +1379,49 @@ class PhotoCullingApp:
                 </form>
                 <p id="tags-error" class="dialog-error"></p>
                 <p class="dialog-hint">Click a tag's key button to assign a shortcut that toggles it on the selected images.</p>
+            </div>
+        </div>
+    </div>
+    <div id="people-modal" class="dialog-modal hidden" role="dialog" aria-modal="true" aria-labelledby="people-title">
+        <div class="dialog-panel wide">
+            <div class="dialog-head">
+                <h2 id="people-title">People</h2>
+                <button id="people-close" type="button">Close</button>
+            </div>
+            <div class="dialog-body">
+                <div id="people-overview">
+                    <p id="people-summary"></p>
+                    <div id="people-progress-wrap" class="hidden"><div id="people-progress-bar"></div></div>
+                    <p id="people-message"></p>
+                    <div class="ai-actions">
+                        <button id="people-detect-btn" type="button">Detect faces in all photos</button>
+                        <button id="people-stop-btn" type="button" class="hidden">Stop</button>
+                        <button id="people-group-btn" type="button" title="Recompute the automatic matches and the groups of unknown faces">Regroup</button>
+                    </div>
+                    <p id="people-error" class="dialog-error"></p>
+                    <h3>Profiles</h3>
+                    <div id="people-list"></div>
+                    <h3>Groups to name</h3>
+                    <p class="dialog-hint">Faces that look alike are grouped automatically. Type a name and press Assign to create (or extend) a profile; the other photos of that person are then found automatically and flagged “to verify”.</p>
+                    <div id="people-groups"></div>
+                    <datalist id="people-names"></datalist>
+                </div>
+                <div id="people-detail" class="hidden">
+                    <div class="people-detail-head">
+                        <button id="person-back" type="button">&larr; Back</button>
+                        <input id="person-name" type="text" maxlength="40" aria-label="Profile name">
+                        <button id="person-rename" type="button">Rename</button>
+                        <select id="person-merge" title="Merge this profile into another one"></select>
+                        <button id="person-delete" type="button">Delete profile</button>
+                    </div>
+                    <div class="ai-actions">
+                        <button id="person-show" type="button">Show photos</button>
+                        <button id="person-confirm" type="button">Confirm selected</button>
+                        <button id="person-reject" type="button">Not this person</button>
+                    </div>
+                    <p class="dialog-hint">Faces with a dashed border were matched automatically and still need your check. Click faces to select them.</p>
+                    <div id="person-faces" class="face-grid"></div>
+                </div>
             </div>
         </div>
     </div>

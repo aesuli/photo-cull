@@ -14,14 +14,14 @@ binaries = []
 hiddenimports = []
 excludes = []
 if ai:
-    hiddenimports.append('photo_cull_ai')
-    for package in ('onnxruntime', 'tokenizers'):
+    hiddenimports += ['photo_cull_ai', 'photo_cull_faces']
+    for package in ('onnxruntime', 'tokenizers', 'cv2'):
         d, b, h = collect_all(package)
         datas += d
         binaries += b
         hiddenimports += h
 else:
-    excludes += ['photo_cull_ai', 'onnxruntime', 'tokenizers', 'numpy']
+    excludes += ['photo_cull_ai', 'photo_cull_faces', 'onnxruntime', 'tokenizers', 'cv2', 'numpy']
 
 a = Analysis(
     ['photo_cull_portable.py'],

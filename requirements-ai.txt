@@ -1,4 +1,5 @@
 # Extra dependencies of the AI edition (on top of requirements.txt).
+# opencv-python-headless provides the face detector and recogniser (cv2.FaceDetectorYN / FaceRecognizerSF).
 # onnxruntime is picked per platform so that a GPU is used when there is one:
 #   Windows: DirectML (any DirectX 12 GPU: NVIDIA, AMD, Intel, no extra install needed)
 #   Linux:   CUDA (needs the NVIDIA CUDA 12 + cuDNN 9 libraries installed; falls back to CPU)
@@ -6,6 +7,7 @@
 -r requirements.txt
 numpy
 tokenizers
+opencv-python-headless
 onnxruntime-directml; sys_platform == "win32"
 onnxruntime-gpu; sys_platform == "linux"
 onnxruntime; sys_platform == "darwin"

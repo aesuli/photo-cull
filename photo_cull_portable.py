@@ -251,6 +251,8 @@ def _write_ai_check(dest: Path) -> int:
             import tokenizers  # noqa: F401
             info["providers"] = [name for name, _label in photo_cull_ai.detect_providers()]
             info["available"] = True
+            import photo_cull_faces
+            info["faces"] = photo_cull_faces.available()
         except Exception as exc:
             info["error"] = str(exc)
     dest.write_text(json.dumps(info), encoding="utf-8")
