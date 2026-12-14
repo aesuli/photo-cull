@@ -30,6 +30,11 @@ from datetime import datetime
 from cherrypy.lib import static as cherrypy_static
 from PIL import Image, ImageOps
 
+try:    # The AI edition ships photo_cull_ai.py; the lighter edition is built without it.
+    import photo_cull_ai
+except ImportError:
+    photo_cull_ai = None
+
 
 def _resource_root() -> Path:
     """Return the directory that contains bundled runtime resources."""
@@ -350,6 +355,108 @@ class ApiHandler:
         self._app._apply_tag(keys, tag, mode == "add")
         return {"ok": True, "updated": len(keys), "tag": tag, "mode": mode}
 
+    # ── AI features (only when photo_cull_ai is bundled) ─────────────────────────────────────────
+
+    def _ai(self):
+        if self._app.ai is None:
+            raise cherrypy.HTTPError(404, "AI features are not part of this edition")
+        return self._app.ai
+
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
+    def ai_status(self):
+        """Edition and AI state; {"edition": "lite"} when AI is not bundled."""
+        if self._app.ai is None:
+            return {"edition": "lite", "available": False}
+        return self._app.ai.status()
+
+    @cherrypy.expose
+    @cherrypy.tools.json_in()
+    @cherrypy.tools.json_out()
+    def ai_config(self):
+        """Payload: {model?, forceCpu?}."""
+        ai = self._ai()
+        payload = cherrypy.request.json or {}
+        try:
+            ai.configure(str(payload.get("model", "")), payload.get("forceCpu"))
+        except ValueError as exc:
+            raise cherrypy.HTTPError(409, str(exc))
+        return ai.status()
+
+    @cherrypy.expose
+    @cherrypy.tools.json_in()
+    @cherrypy.tools.json_out()
+    def ai_index(self):
+        """Start (or resume) indexing of a folder tree. Payload: {dir}."""
+        ai = self._ai()
+        payload = cherrypy.request.json or {}
+        try:
+            root = safe_join(self._app.base_dir, str(payload.get("dir", "")))
+        except ValueError:
+            raise cherrypy.HTTPError(403, "Forbidden")
+        if not root.is_dir():
+            raise cherrypy.HTTPError(404, "Not Found")
+        try:
+            ai.start_indexing(root)
+        except ValueError as exc:
+            raise cherrypy.HTTPError(409, str(exc))
+        return ai.status()
+
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
+    def ai_stop(self):
+        ai = self._ai()
+        ai.stop()
+        return ai.status()
+
+    def _scope_keys(self, dir: str, recursive: bool):
+        """Keys of the images in a folder scope, or None for the whole library."""
+        try:
+            abs_dir = safe_join(self._app.base_dir, dir)
+        except ValueError:
+            raise cherrypy.HTTPError(403, "Forbidden")
+        if not abs_dir.is_dir():
+            raise cherrypy.HTTPError(404, "Not Found")
+        if recursive and abs_dir == self._app.base_dir.resolve():
+            return None
+        return {e[1] for e in self._app._list_images(abs_dir, recursive)}
+
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
+    def ai_search(self, q="", dir="", recursive="", limit="300"):
+        """Free-text search over indexed photos; items like /api/images plus a `score`, best first."""
+        ai = self._ai()
+        q = str(q).strip()
+        if not q or len(q) > 300:
+            raise cherrypy.HTTPError(400, "Query must be 1-300 characters")
+        try:
+            limit = max(1, min(2000, int(limit)))
+        except ValueError:
+            limit = 300
+        allowed = self._scope_keys(dir, str(recursive).lower() in {"1", "true", "yes", "on"})
+        try:
+            ranked = ai.search_text(q, allowed, limit)
+        except ValueError as exc:
+            raise cherrypy.HTTPError(409, str(exc))
+        return self._app._items_for_ranked(ranked)
+
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
+    def ai_similar(self, path="", dir="", recursive="", limit="300"):
+        """Photos most similar to `path`, best first."""
+        ai = self._ai()
+        try:
+            key = self._app._rating_key(safe_join(self._app.base_dir, path))
+            limit = max(1, min(2000, int(limit)))
+        except (ValueError, TypeError):
+            raise cherrypy.HTTPError(400, "Bad request")
+        allowed = self._scope_keys(dir, str(recursive).lower() in {"1", "true", "yes", "on"})
+        try:
+            ranked = ai.search_similar(key, allowed, limit)
+        except ValueError as exc:
+            raise cherrypy.HTTPError(409, str(exc))
+        return self._app._items_for_ranked(ranked)
+
     @cherrypy.expose
     @cherrypy.tools.json_in()
     def download(self):
@@ -455,6 +562,7 @@ class PhotoCullingApp:
         self._load_progress_lock = threading.Lock()
         self._load_progress: dict[str, dict] = {}
         self._init_db()
+        self.ai = photo_cull_ai.AIService(self) if photo_cull_ai is not None else None
         self.api = ApiHandler(self)
 
     def _init_db(self):
@@ -566,6 +674,28 @@ class PhotoCullingApp:
                     "DELETE FROM image_tags WHERE path = ? AND tag = ?",
                     [(k, tag) for k in keys],
                 )
+
+    def _items_for_ranked(self, ranked: list) -> list:
+        """Build /api/images-style items for [(key, score), ...], dropping files that vanished."""
+        ratings = self._get_all_ratings()
+        metadata = self._get_all_image_metadata()
+        tags = self._get_all_image_tags()
+        items = []
+        for key, score in ranked:
+            abs_path = self.base_dir / key
+            if not abs_path.is_file():
+                continue
+            meta = metadata.get(key)
+            if meta is None:
+                date, time_ = self._file_modified_metadata(abs_path)
+                meta = (date, time_, "", 0)
+            items.append({
+                "name": abs_path.name, "path": key.replace("\\", "/"),
+                "date": meta[0], "time": meta[1], "exif": meta[2], "mtime": meta[3],
+                "rating": ratings.get(key, ""), "tags": tags.get(key, []),
+                "score": round(score, 4),
+            })
+        return items
 
     def _rating_key(self, abs_path: Path) -> str:
         """Return a key relative to the base_dir."""
@@ -1001,6 +1131,13 @@ class PhotoCullingApp:
         <select id="tag-filter" title="Filter images by tag"></select>
         <button id="stale-badge" class="hidden" title="Filters or sorting no longer match the edited images. Click to refresh the view."></button>
         <button id="tags-btn" title="Manage tags">Tags</button>
+        <form id="ai-search-form" class="hidden" autocomplete="off">
+            <input id="ai-search-input" type="search" maxlength="300" placeholder="Search photos, any language (/)" title="Describe what you look for, e.g. &quot;a red motorcycle&quot; (/)">
+            <button type="submit" id="ai-search-btn" title="Search the current folder scope">Search</button>
+        </form>
+        <button id="ai-similar-btn" class="hidden" title="Find photos similar to the active photo">Similar</button>
+        <button id="search-badge" class="hidden" title="Leave the search results and go back to the folder"></button>
+        <button id="ai-btn" class="hidden" title="AI index and settings">AI</button>
         <button id="download-btn" title="Download selected images (Z)">Download</button>
         <button id="theme-toggle" title="Cycle theme: light, dark, system">Theme: System</button>
         <button id="help-toggle" title="Show help and shortcuts">?</button>
@@ -1064,6 +1201,29 @@ class PhotoCullingApp:
                 </form>
                 <p id="tags-error" class="dialog-error"></p>
                 <p class="dialog-hint">Click a tag's key button to assign a shortcut that toggles it on the selected images.</p>
+            </div>
+        </div>
+    </div>
+    <div id="ai-modal" class="dialog-modal hidden" role="dialog" aria-modal="true" aria-labelledby="ai-title">
+        <div class="dialog-panel">
+            <div class="dialog-head">
+                <h2 id="ai-title">AI search</h2>
+                <button id="ai-close" type="button">Close</button>
+            </div>
+            <div class="dialog-body">
+                <p id="ai-summary"></p>
+                <label class="ai-row">Model
+                    <select id="ai-model"></select>
+                </label>
+                <label class="ai-row"><input id="ai-cpu" type="checkbox"> Force CPU (ignore the GPU)</label>
+                <div id="ai-progress-wrap" class="hidden"><div id="ai-progress-bar"></div></div>
+                <p id="ai-message"></p>
+                <div class="ai-actions">
+                    <button id="ai-index-btn" type="button"></button>
+                    <button id="ai-stop-btn" type="button" class="hidden">Stop</button>
+                </div>
+                <p class="dialog-hint">Indexing is incremental and can be stopped and resumed: only new or changed photos are processed. Search covers indexed photos in the current folder scope (see "Scope"), or the whole library when the root folder is open with subfolders included. Press / to jump to the search box.</p>
+                <p id="ai-error" class="dialog-error"></p>
             </div>
         </div>
     </div>

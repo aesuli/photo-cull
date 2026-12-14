@@ -63,6 +63,7 @@ window.addEventListener('pagehide', flushPrefs);
 let allImages  = [];   // everything returned by the server for the current folder
 let imageList  = [];   // allImages after the tag filter, sorted: [{name, path, date, time, exif, rating, tags}, …]
 let tagDefs    = [];   // [{name, color}]
+let searchQuery = '';  // non-empty while the grid shows AI search results (kept in relevance order)
 let tagFilter  = '';   // '' = all, '__none__' = untagged, otherwise a tag name
 let ratingFilter = ''; // '' = any, 'none', 'eq:N', 'gte:N'
 let cols       = 4;
@@ -257,6 +258,7 @@ function compareBySortMode(a, b, mode) {
 }
 
 function applyCurrentSort() {
+  if (searchQuery) return;   // search results stay in relevance order
   imageList.sort((a, b) => {
     const primary = compareBySortMode(a, b, sortMode);
     if (primary !== 0) return primary;
@@ -802,13 +804,14 @@ function computeGridLayout() {
   const rows = [];
   const rowOfIndex = new Int32Array(n);
   const primarySortKind = getPrimarySortKind(sortMode);
-  if (groupSeparatorsVisible && separatorHeight === 0) separatorHeight = measureSeparatorHeight();
+  const showGroups = groupSeparatorsVisible && !searchQuery;
+  if (showGroups && separatorHeight === 0) separatorHeight = measureSeparatorHeight();
 
   let y = 0;
   let previousGroupKey = null;
   let current = null;
   for (let i = 0; i < n; i += 1) {
-    if (groupSeparatorsVisible) {
+    if (showGroups) {
       const info = getGroupInfoForItem(imageList[i], primarySortKind);
       if (info.key !== previousGroupKey) {
         rows.push({ top: y, height: separatorHeight, label: info.label, start: i, count: 0 });
@@ -1843,6 +1846,12 @@ document.addEventListener('keydown', (event) => {
 
 /* ── Tags ───────────────────────────────────────────────────── */
 const tagFilterSelect = document.getElementById('tag-filter');
+const aiModal = document.getElementById('ai-modal');
+const aiSearchForm = document.getElementById('ai-search-form');
+const aiSearchInput = document.getElementById('ai-search-input');
+const aiSimilarBtn = document.getElementById('ai-similar-btn');
+const aiBtn = document.getElementById('ai-btn');
+const searchBadge = document.getElementById('search-badge');
 const tagsBtn         = document.getElementById('tags-btn');
 const tagsModal       = document.getElementById('tags-modal');
 const tagsList        = document.getElementById('tags-list');
@@ -1881,7 +1890,7 @@ function isViewStale() {
   const visible = new Set(imageList);
   const expected = filterImages(allImages);
   if (expected.length !== visible.size || expected.some((item) => !visible.has(item))) return true;
-  if (sortModeUsesRating(sortMode) || sortModeUsesRating(secondarySortMode)) {
+  if (!searchQuery && (sortModeUsesRating(sortMode) || sortModeUsesRating(secondarySortMode))) {
     for (let i = 1; i < imageList.length; i += 1) {
       const a = imageList[i - 1];
       const b = imageList[i];
@@ -2517,7 +2526,8 @@ function closeShortcutsDialog() {
 }
 
 function isDialogOpen() {
-  return !tagsModal.classList.contains('hidden') || !shortcutsModal.classList.contains('hidden');
+  return !tagsModal.classList.contains('hidden') || !shortcutsModal.classList.contains('hidden')
+    || !aiModal.classList.contains('hidden');
 }
 
 document.getElementById('shortcuts-close').addEventListener('click', closeShortcutsDialog);
@@ -2541,7 +2551,8 @@ document.addEventListener('keydown', (event) => {
   if (isDialogOpen()) {
     if (event.key === 'Escape') {
       event.preventDefault();
-      if (!shortcutsModal.classList.contains('hidden')) closeShortcutsDialog(); else closeTagsDialog();
+      if (!aiModal.classList.contains('hidden')) closeAiDialog();
+      else if (!shortcutsModal.classList.contains('hidden')) closeShortcutsDialog(); else closeTagsDialog();
     }
     return;
   }
@@ -2700,6 +2711,7 @@ fullPageRating.addEventListener('click', (event) => {
 
 /* ── Image loading ──────────────────────────────────────────── */
 async function loadImages(dir) {
+  clearSearchState();
   currentDir = dir || '';
   imageLoadRequestId += 1;
   const requestId = imageLoadRequestId;
@@ -3041,6 +3053,172 @@ fitBtn.addEventListener('click', () => {
   initTree();
   setKeyboardTarget('grid');
 
+})();
+
+
+/* ── AI search (only active when the server edition bundles it) ─────────────────────────── */
+let aiInfo = null;
+let aiPollTimer = 0;
+
+function clearSearchState() {
+  searchQuery = '';
+  searchBadge.classList.add('hidden');
+}
+
+async function aiFetchStatus() {
+  try {
+    const res = await fetch('/api/ai_status');
+    if (!res.ok) return null;
+    aiInfo = await res.json();
+  } catch (e) {
+    aiInfo = null;
+  }
+  return aiInfo;
+}
+
+function showSearchResults(label, items) {
+  allImages = items;
+  searchQuery = label;
+  imageList = filterImages(allImages);
+  markPhotoStatsDirty();
+  setDefaultSelection();
+  gallery.scrollTop = 0;
+  searchBadge.textContent = `✕ ${label} (${items.length})`;
+  searchBadge.classList.remove('hidden');
+  updateStaleBadge();
+  renderGrid();
+}
+
+async function aiRunSearch(url, label) {
+  setGridLoading(true, 'Searching...');
+  try {
+    const res = await fetch(url);
+    if (!res.ok) {
+      const text = (await res.text()).replace(/<[^>]*>/g, ' ').trim();
+      throw new Error(res.status === 409 ? (text.match(/(?:Model|This photo|Stop)[^.]*/) || [text])[0] : res.statusText);
+    }
+    imageLoadRequestId += 1;          // supersede any folder load still in flight
+    showSearchResults(label, await res.json());
+  } catch (e) {
+    window.alert(`Search failed: ${e.message}`);
+  } finally {
+    setGridLoading(false);
+  }
+}
+
+function aiScopeParams() {
+  return `dir=${encodeURIComponent(currentDir)}&recursive=${includeSubdirectories ? '1' : '0'}`;
+}
+
+aiSearchForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const q = aiSearchInput.value.trim();
+  if (!q) { if (searchQuery) loadImages(currentDir); return; }
+  aiRunSearch(`/api/ai_search?q=${encodeURIComponent(q)}&${aiScopeParams()}`, `“${q}”`);
+  aiSearchInput.blur();
+});
+aiSearchInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') aiSearchInput.blur();
+  event.stopPropagation();
+});
+aiSimilarBtn.addEventListener('click', () => {
+  const index = fullPageIndex >= 0 ? fullPageIndex : activeIndex;
+  const item = imageList[index];
+  if (!item) return;
+  if (fullPageIndex >= 0) closeFullPage();
+  aiRunSearch(`/api/ai_similar?path=${encodeURIComponent(item.path)}&${aiScopeParams()}`, `Similar to ${item.name}`);
+});
+searchBadge.addEventListener('click', () => loadImages(currentDir));
+document.addEventListener('keydown', (event) => {
+  if (event.key !== '/' || !aiInfo || !aiInfo.available || isDialogOpen()) return;
+  const t = event.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
+  event.preventDefault();
+  aiSearchInput.focus();
+  aiSearchInput.select();
+}, true);
+
+/* AI dialog */
+const aiModelSelect = document.getElementById('ai-model');
+const aiCpuBox = document.getElementById('ai-cpu');
+const aiIndexBtn = document.getElementById('ai-index-btn');
+const aiStopBtn = document.getElementById('ai-stop-btn');
+
+function formatBytes(n) {
+  return n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${Math.round(n / 1e6)} MB`;
+}
+
+function renderAiDialog() {
+  const info = aiInfo;
+  if (!info || !info.available) return;
+  const busy = ['downloading', 'loading', 'indexing'].includes(info.state);
+  document.getElementById('ai-summary').textContent =
+    `Device: ${info.device}. Indexed photos: ${info.indexed.toLocaleString()}. Model ${info.modelReady ? 'installed' : 'not downloaded yet'}.`;
+  if (aiModelSelect.options.length !== info.models.length) {
+    aiModelSelect.textContent = '';
+    info.models.forEach((m) => aiModelSelect.add(new Option(m.label, m.id)));
+  }
+  aiModelSelect.value = info.model;
+  aiCpuBox.checked = info.forceCpu;
+  aiModelSelect.disabled = busy;
+  aiCpuBox.disabled = busy;
+  const wrap = document.getElementById('ai-progress-wrap');
+  wrap.classList.toggle('hidden', !busy);
+  const { done, total } = info.progress;
+  document.getElementById('ai-progress-bar').style.width = total ? `${Math.min(100, (done / total) * 100)}%` : '0';
+  let message = info.message || '';
+  if (info.state === 'downloading' && total) message = `Downloading model… ${formatBytes(done)} / ${formatBytes(total)}`;
+  else if (info.state === 'indexing') message = `${info.message} — ${done.toLocaleString()} / ${total.toLocaleString()} photos`;
+  document.getElementById('ai-message').textContent = message;
+  document.getElementById('ai-error').textContent = info.state === 'error' ? info.error : '';
+  aiIndexBtn.textContent = info.modelReady ? 'Index this folder and subfolders' : 'Download model and index this folder';
+  aiIndexBtn.disabled = busy;
+  aiStopBtn.classList.toggle('hidden', !busy);
+}
+
+async function aiPoll() {
+  clearTimeout(aiPollTimer);
+  const wasBusy = aiInfo && ['downloading', 'loading', 'indexing'].includes(aiInfo.state);
+  await aiFetchStatus();
+  renderAiDialog();
+  const busy = aiInfo && ['downloading', 'loading', 'indexing'].includes(aiInfo.state);
+  if (busy) aiPollTimer = setTimeout(aiPoll, 1000);
+  else if (wasBusy && aiInfo && aiInfo.state === 'idle' && aiInfo.indexed) { /* finished */ }
+}
+
+async function aiPost(endpoint, body) {
+  const res = await fetch(`/api/${endpoint}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}),
+  });
+  if (res.ok) aiInfo = await res.json();
+  renderAiDialog();
+  return res.ok;
+}
+
+function openAiDialog() {
+  aiModal.classList.remove('hidden');
+  aiPoll();
+}
+function closeAiDialog() {
+  aiModal.classList.add('hidden');
+  clearTimeout(aiPollTimer);
+}
+aiBtn.addEventListener('click', openAiDialog);
+document.getElementById('ai-close').addEventListener('click', closeAiDialog);
+aiModal.addEventListener('click', (e) => { if (e.target === aiModal) closeAiDialog(); });
+aiModelSelect.addEventListener('change', () => aiPost('ai_config', { model: aiModelSelect.value }));
+aiCpuBox.addEventListener('change', () => aiPost('ai_config', { forceCpu: aiCpuBox.checked }));
+aiIndexBtn.addEventListener('click', async () => {
+  await aiPost('ai_index', { dir: '' });
+  aiPoll();
+});
+aiStopBtn.addEventListener('click', () => aiPost('ai_stop'));
+
+(async function initAI() {
+  const info = await aiFetchStatus();
+  if (!info || !info.available) return;
+  [aiSearchForm, aiSimilarBtn, aiBtn].forEach((el) => el.classList.remove('hidden'));
+  if (['downloading', 'loading', 'indexing'].includes(info.state)) openAiDialog();
 })();
 
 // Re-layout the virtual grid when its width changes; just refill the window when only the height does.

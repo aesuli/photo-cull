@@ -1,16 +1,38 @@
 # -*- mode: python ; coding: utf-8 -*-
+# Build with:  pyinstaller PhotoCull.spec                       (lite edition -> dist/PhotoCull)
+#              PHOTOCULL_EDITION=ai pyinstaller PhotoCull.spec  (AI edition   -> dist/PhotoCull-AI)
+# The AI edition needs requirements-ai.txt installed in the build environment.
+import os
+import sys
+from PyInstaller.utils.hooks import collect_all
 
+ai = os.environ.get('PHOTOCULL_EDITION', 'lite').lower() == 'ai'
+app_name = 'PhotoCull-AI' if ai else 'PhotoCull'
+
+datas = [('static', 'static')]
+binaries = []
+hiddenimports = []
+excludes = []
+if ai:
+    hiddenimports.append('photo_cull_ai')
+    for package in ('onnxruntime', 'tokenizers'):
+        d, b, h = collect_all(package)
+        datas += d
+        binaries += b
+        hiddenimports += h
+else:
+    excludes += ['photo_cull_ai', 'onnxruntime', 'tokenizers', 'numpy']
 
 a = Analysis(
     ['photo_cull_portable.py'],
     pathex=[],
-    binaries=[],
-    datas=[('static', 'static')],
-    hiddenimports=[],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=excludes,
     noarchive=False,
     optimize=0,
 )
@@ -22,11 +44,11 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='PhotoCull',
+    name=app_name,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=not ai,        # UPX can corrupt the GPU runtime libraries
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,
@@ -36,3 +58,6 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
 )
+
+if sys.platform == 'darwin':
+    app = BUNDLE(exe, name=app_name + '.app', icon=None, bundle_identifier=None)

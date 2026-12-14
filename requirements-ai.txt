@@ -1,0 +1,11 @@
+# Extra dependencies of the AI edition (on top of requirements.txt).
+# onnxruntime is picked per platform so that a GPU is used when there is one:
+#   Windows: DirectML (any DirectX 12 GPU: NVIDIA, AMD, Intel, no extra install needed)
+#   Linux:   CUDA (needs the NVIDIA CUDA 12 + cuDNN 9 libraries installed; falls back to CPU)
+#   macOS:   CoreML (Apple GPU / Neural Engine)
+-r requirements.txt
+numpy
+tokenizers
+onnxruntime-directml; sys_platform == "win32"
+onnxruntime-gpu; sys_platform == "linux"
+onnxruntime; sys_platform == "darwin"

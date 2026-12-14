@@ -5,7 +5,7 @@
     python tests/run.py viewer zoom     # only the named suites
     python tests/run.py --large 20000   # also run the grid suite and a timing report on N images
 
-Needs Python with Pillow and CherryPy (see requirements.txt), Node 22+ (global WebSocket and fetch)
+Needs Python with Pillow and CherryPy (see requirements.txt; add requirements-ai.txt to also exercise the AI edition), Node 22+ (global WebSocket and fetch)
 and a Chromium-based browser (Edge or Chrome). Set BROWSER=<path> to choose one.
 """
 import argparse
@@ -30,10 +30,11 @@ SUITES = {
     "features": ("basic", "features.mjs"),
     "viewer": ("viewer", "viewer.mjs"),
     "zoom": ("viewer", "zoom.mjs"),
+    "ai": ("basic", "ai.mjs"),
     "grid": ("grid", "grid.mjs"),
     "perf": ("grid", "perf.mjs"),
 }
-DEFAULT = ["backend", "features", "viewer", "zoom", "grid"]
+DEFAULT = ["backend", "features", "ai", "viewer", "zoom", "grid"]
 
 
 def free_port():
@@ -60,8 +61,11 @@ def find_browser():
 
 
 def run_backend():
-    suite = unittest.defaultTestLoader.discover(str(HERE), pattern="test_backend.py")
-    return unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful()
+    ok = True
+    for pattern in ("test_backend.py", "test_ai.py"):
+        suite = unittest.defaultTestLoader.discover(str(HERE), pattern=pattern)
+        ok = unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful() and ok
+    return ok
 
 
 def run_browser_suite(name, fixture, script, browser, work, large):

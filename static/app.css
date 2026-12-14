@@ -1140,3 +1140,41 @@ input[type="color"] {
   border-radius: 4px;
   padding: 3px 6px;
 }
+
+/* ── AI search ──────────────────────────────────────────────── */
+#ai-search-form { display: inline-flex; gap: 4px; }
+#ai-search-form.hidden, #ai-similar-btn.hidden, #search-badge.hidden, #ai-btn.hidden { display: none; }
+#ai-search-input {
+  width: 15rem;
+  background: var(--bg-control);
+  color: var(--fg-control);
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  padding: 3px 8px;
+}
+#ai-search-btn, #ai-similar-btn, #ai-btn, #search-badge, .ai-actions button {
+  padding: 4px 10px;
+  background: var(--bg-control);
+  border: 1px solid var(--border-control);
+  color: var(--fg-control);
+  cursor: pointer;
+  border-radius: 4px;
+  font-size: 0.85rem;
+}
+#ai-search-btn:hover, #ai-similar-btn:hover, #ai-btn:hover, .ai-actions button:hover { filter: brightness(1.15); }
+#search-badge {
+  border-color: #58a6ff;
+  background: rgba(88, 166, 255, 0.18);
+  font-weight: 600;
+  max-width: 22rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-row { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+.ai-row select { flex: 1; min-width: 0; background: var(--bg-control); color: var(--fg-control);
+  border: 1px solid var(--border-control); border-radius: 4px; padding: 3px 6px; }
+.ai-actions { display: flex; gap: 8px; margin: 10px 0; }
+#ai-progress-wrap { height: 8px; border-radius: 4px; background: var(--border-control); overflow: hidden; margin: 8px 0; }
+#ai-progress-wrap.hidden { display: none; }
+#ai-progress-bar { height: 100%; width: 0; background: #58a6ff; transition: width 0.3s; }

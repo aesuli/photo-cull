@@ -1,6 +1,7 @@
 /.cache
 /.ratings.db
 /.venv
-/__pycache__
+__pycache__
 /build
 /dist
+/tests/__pycache__

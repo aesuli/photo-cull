@@ -22,6 +22,27 @@ Photo Cull provides these core features:
 - Fully customizable keyboard shortcuts.
 - Download selected files (single file or ZIP archive).
 
+## Editions: Lite and AI
+
+Photo Cull is released in two editions, built from the same code:
+
+| | Lite (`PhotoCull-<os>.zip`) | AI (`PhotoCull-AI-<os>.zip`) |
+|---|---|---|
+| Culling, ratings, tags, viewer | yes | yes |
+| Free-text photo search (any language) | no | yes |
+| Find similar photos | no | yes |
+| Size | ~25 MB | ~70-300 MB, plus a model downloaded on first use |
+
+The AI edition adds a **Search** box, a **Similar** button and an **AI** dialog to the top bar (nothing AI-related is shown in the Lite edition).
+
+- **Free-text search**: describe a photo in your own language ("una moto rossa", "a christmas scene", "two persons playing cards") and the photos of the current folder scope are ranked by relevance. Press `/` to jump to the search box. Leave the results with the blue badge in the top bar. Results are in relevance order; sorting and grouping are not applied.
+- **Similar**: ranks the photos by visual similarity to the active (or full-page) photo.
+- **Indexing**: open the *AI* dialog and start the index. The first time, the model is downloaded into `<data dir>/.models/`. Indexing runs in the background, can be stopped, and later runs only process new or changed photos. Vectors are stored in `.ratings.db`.
+- **Models**: *NLLB-CLIP SigLIP base* (default with a GPU; 200 languages, best quality) or *XLM-Roberta ViT-B/32* (default on CPU; lighter, about 100 languages). Both are open ONNX exports from the Immich project, run with ONNX Runtime (no PyTorch).
+- **GPU**: detected automatically (Windows: DirectML, any DirectX 12 GPU; Linux: CUDA 12 + cuDNN 9 must be installed, otherwise CPU; macOS: CoreML). Tick *Force CPU* in the dialog to disable it. As a rough guide, a mid-range GPU indexes ~50 photos/s, so 100k photos take about half an hour; a CPU is ~10x slower.
+
+To run the AI edition from source use `pip install -r requirements-ai.txt`; without those packages `photo_cull.py` behaves as the Lite edition. Build the executables with `build_windows_exe.bat [ai]`, `./build_linux.sh [ai]` or `./build_mac.sh [ai]`. The release workflow publishes both editions.
+
 ### Typical workflow
 
 1. Start Photo Cull and choose the folder containing your photos.
@@ -45,6 +66,7 @@ Photo Cull stores app data outside your original photo files:
 
 - `.ratings.db`: SQLite database of ratings, tags and cached metadata.
 - `.cache/`: generated JPEG thumbnails.
+- `.models/`: AI edition only, the downloaded search models.
 - `.previews/`: screen-sized JPEGs shown in the full-page viewer (created on demand, capped at 2 GB, least recently used are evicted first).
 
 By default, storage location depends on how you launch the app:

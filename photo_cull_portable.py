@@ -239,6 +239,24 @@ def _find_free_port(host: str, preferred_port: int) -> int:
             return int(sock.getsockname()[1])
 
 
+def _write_ai_check(dest: Path) -> int:
+    """Smoke test for built executables: write the edition and the devices the AI runtime sees."""
+    import json
+    from photo_cull import photo_cull_ai
+    info = {"edition": "lite", "available": False}
+    if photo_cull_ai is not None:
+        info = {"edition": "ai", "available": False}
+        try:
+            import numpy  # noqa: F401
+            import tokenizers  # noqa: F401
+            info["providers"] = [name for name, _label in photo_cull_ai.detect_providers()]
+            info["available"] = True
+        except Exception as exc:
+            info["error"] = str(exc)
+    dest.write_text(json.dumps(info), encoding="utf-8")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Photo Cull portable launcher"
@@ -264,7 +282,11 @@ def main() -> int:
         default=12121,
         help="Preferred TCP port to bind the web server to (default: 12121)",
     )
+    parser.add_argument("--ai-check", metavar="FILE", help=argparse.SUPPRESS)   # build smoke test
     args = parser.parse_args()
+
+    if args.ai_check:
+        return _write_ai_check(Path(args.ai_check))
 
     state = _load_state()
 

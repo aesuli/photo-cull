@@ -14,19 +14,41 @@ jobs:
       fail-fast: true
       matrix:
         include:
+          # Lite edition (no AI): small, no machine-learning dependencies.
           - os: windows-latest
-            sep: ";"
+            edition: lite
+            requirements: requirements.txt
             asset: PhotoCull-windows.zip
             built: dist/PhotoCull.exe
           - os: ubuntu-latest
-            sep: ":"
+            edition: lite
+            requirements: requirements.txt
             asset: PhotoCull-linux.zip
             built: dist/PhotoCull
           - os: macos-latest
-            sep: ":"
+            edition: lite
+            requirements: requirements.txt
             asset: PhotoCull-macos.zip
             built: dist/PhotoCull.app
+          # AI edition: multilingual text search, similarity, ... on ONNX Runtime with GPU support.
+          - os: windows-latest
+            edition: ai
+            requirements: requirements-ai.txt
+            asset: PhotoCull-AI-windows.zip
+            built: dist/PhotoCull-AI.exe
+          - os: ubuntu-latest
+            edition: ai
+            requirements: requirements-ai.txt
+            asset: PhotoCull-AI-linux.zip
+            built: dist/PhotoCull-AI
+          - os: macos-latest
+            edition: ai
+            requirements: requirements-ai.txt
+            asset: PhotoCull-AI-macos.zip
+            built: dist/PhotoCull-AI.app
     runs-on: ${{ matrix.os }}
+    env:
+      PHOTOCULL_EDITION: ${{ matrix.edition }}
     steps:
       - uses: actions/checkout@v4
 
@@ -35,14 +57,32 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: python -m pip install --upgrade pip pyinstaller -r requirements.txt
+        run: python -m pip install --upgrade pip pyinstaller -r ${{ matrix.requirements }}
+
+      - name: Run AI/edition tests
+        shell: bash
+        run: python tests/test_ai.py
 
       - name: Build executable
         shell: bash
+        run: python -m PyInstaller --noconfirm --clean PhotoCull.spec
+
+      - name: Smoke test the executable
+        shell: bash
         run: |
-          python -m PyInstaller --noconfirm --clean --onefile --windowed \
-            --name PhotoCull --add-data "static${{ matrix.sep }}static" \
-            photo_cull_portable.py
+          exe="${{ matrix.built }}"
+          if [ -d "$exe" ]; then exe="$exe/Contents/MacOS/$(basename "${exe%.app}")"; fi
+          rm -f check.json
+          "$exe" --ai-check "$PWD/check.json" &
+          for _ in $(seq 1 60); do [ -s check.json ] && break; sleep 1; done
+          cat check.json; echo
+          python - <<'PY'
+          import json, os
+          d = json.load(open("check.json"))
+          ai = os.environ["PHOTOCULL_EDITION"] == "ai"
+          assert d["edition"] == ("ai" if ai else "lite"), d
+          assert d["available"] == ai, d
+          PY
 
       - name: Package
         shell: bash
