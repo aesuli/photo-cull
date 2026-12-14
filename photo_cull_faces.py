@@ -99,6 +99,19 @@ def load_for_faces(path: str) -> Image.Image:
         return img.copy()
 
 
+def lower_thread_priority():
+    """Run the calling worker thread below normal priority so the UI stays responsive."""
+    try:
+        if os.name == "nt":
+            import ctypes
+            kernel = ctypes.windll.kernel32
+            kernel.SetThreadPriority(kernel.GetCurrentThread(), -1)      # BELOW_NORMAL
+        else:
+            os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
+    except Exception:
+        pass
+
+
 class FaceEngine:
     """YuNet detector + SFace recogniser. Not thread-safe: use one instance per thread."""
 
@@ -191,7 +204,7 @@ def leader_cluster(vectors, threshold: float, batch: int = 512):
 class FaceService:
     """Face index, profiles ("people") and their review workflow."""
 
-    WORKERS = 4
+    WORKERS = max(1, min(4, (os.cpu_count() or 2) // 2))   # leave CPU for the UI
 
     def __init__(self, photo_app):
         self.app = photo_app
@@ -210,7 +223,7 @@ class FaceService:
 
     @contextmanager
     def db(self):
-        con = sqlite3.connect(self.app.db_path, timeout=30)
+        con = self.app._connect()
         try:
             yield con
             con.commit()
@@ -325,7 +338,7 @@ class FaceService:
             window = self.WORKERS * 4
             pending = deque()
             feed = iter(todo)
-            with ThreadPoolExecutor(max_workers=self.WORKERS) as pool, self.db() as con:
+            with ThreadPoolExecutor(max_workers=self.WORKERS, initializer=lower_thread_priority) as pool, self.db() as con:
                 def refill():
                     while len(pending) < window:
                         item = next(feed, None)
@@ -342,7 +355,7 @@ class FaceService:
                         continue
                     self._store(con, item[1], item[2], faces)
                     written += 1
-                    if written % 50 == 0:
+                    if written % 8 == 0:
                         con.commit()
                 con.commit()
                 for fut in pending:
@@ -384,18 +397,15 @@ class FaceService:
                 if rows else np.zeros((0, 128), dtype="float32"))
         return ids, persons, vecs
 
-    def rematch(self, con=None):
-        """Give unassigned faces to the profile they resemble (flagged as unconfirmed)."""
-        if con is None:
-            with self.db() as own:
-                return self.rematch(own)
+    def _match_updates(self, con, include_auto: bool = False):
+        """(person_id, face_id) pairs for faces that resemble a profile's confirmed faces."""
         import numpy as np
         _cid, cpersons, cvecs = self._load_vectors(con, "confirmed = 1 AND person_id IS NOT NULL")
         if len(cvecs) == 0:
-            return 0
-        ids, _p, vecs = self._load_vectors(con, "person_id IS NULL")
+            return []
+        ids, _p, vecs = self._load_vectors(con, "person_id IS NULL OR confirmed = 0" if include_auto else "person_id IS NULL")
         if len(ids) == 0:
-            return 0
+            return []
         people = sorted(set(cpersons.tolist()))
         rejected = {}
         for fid, pid in con.execute("SELECT face_id, person_id FROM face_rejections"):
@@ -412,25 +422,39 @@ class FaceService:
                     sim[row, column_of[pid]] = -1.0
         best = sim.argmax(axis=1)
         hit = sim[np.arange(len(ids)), best] >= MATCH_THRESHOLD
-        updates = [(int(people[best[r]]), int(ids[r])) for r in np.flatnonzero(hit)]
-        con.executemany("UPDATE faces SET person_id = ?, confirmed = 0, cluster = NULL WHERE id = ?", updates)
+        return [(int(people[best[r]]), int(ids[r])) for r in np.flatnonzero(hit)]
+
+    _MATCH_SQL = "UPDATE faces SET person_id = ?, confirmed = 0, cluster = NULL WHERE id = ? AND confirmed = 0"
+
+    def rematch(self, con=None):
+        """Give unassigned faces to the profile they resemble (flagged as unconfirmed)."""
+        if con is None:
+            with self.db() as own:
+                return self.rematch(own)
+        updates = self._match_updates(con)
+        con.executemany(self._MATCH_SQL, updates)
         return len(updates)
 
     def regroup(self):
-        """Recompute every automatic decision: profile matches first, then groups of the rest."""
+        """Recompute every automatic decision: profile matches first, then groups of the rest.
+
+        All the heavy work reads only; the database is written in one short transaction at
+        the end so the UI's own writes (tags, ratings) are never blocked for long."""
         import numpy as np
         with self.db() as con:
-            con.execute("UPDATE faces SET person_id = NULL, cluster = NULL WHERE confirmed = 0")
-            self.rematch(con)
-            ids, _p, vecs = self._load_vectors(con, "person_id IS NULL")
+            matches = self._match_updates(con, include_auto=True)
+            matched = {fid for _pid, fid in matches}
+            ids, _p, vecs = self._load_vectors(con, "person_id IS NULL OR confirmed = 0")
+            keep = np.array([i for i, fid in enumerate(ids.tolist()) if fid not in matched], dtype=np.int64)
+            ids, vecs = ids[keep], vecs[keep]
             labels = leader_cluster(vecs, CLUSTER_THRESHOLD)
             counts = np.bincount(labels, minlength=labels.max() + 1 if len(labels) else 0)
             order = np.argsort(-counts, kind="stable")
             rank = {int(label): n + 1 for n, label in enumerate(order) if counts[label] >= 2}
-            con.executemany(
-                "UPDATE faces SET cluster = ? WHERE id = ?",
-                [(rank[int(lab)], int(fid)) for fid, lab in zip(ids, labels) if int(lab) in rank],
-            )
+            clusters = [(rank[int(lab)], int(fid)) for fid, lab in zip(ids, labels) if int(lab) in rank]
+            con.execute("UPDATE faces SET person_id = NULL, cluster = NULL WHERE confirmed = 0")
+            con.executemany(self._MATCH_SQL, matches)
+            con.executemany("UPDATE faces SET cluster = ? WHERE id = ? AND confirmed = 0 AND person_id IS NULL", clusters)
 
     # -- queries for the UI --
 

@@ -60,7 +60,7 @@ if (status.faces) {
       if(u.includes('/api/faces_status')) return json({state:'idle',message:'',progress:{done:0,total:0},modelsReady:true,faces:9,photos:5,people:1,groups:1,toCheck:1});
       if(u.includes('/api/faces_people')) return json([{id:1,name:'Ann',faces:3,photos:3,toCheck:1,sample:11}]);
       if(u.includes('/api/faces_groups')) return json([{cluster:7,size:4,faces:[21,22,23]}]);
-      if(u.includes('/api/faces_of')) return json([{id:11,path:'a.jpg',confirmed:true},{id:12,path:'b.jpg',confirmed:false}]);
+      if(u.includes('/api/faces_of')) return json([{id:11,path:'a.jpg',confirmed:true},{id:12,path:'b.jpg',confirmed:false},{id:13,path:'c.jpg',confirmed:false},{id:14,path:'d.jpg',confirmed:false}]);
       if(u.includes('/api/faces_edit')){ window.__faceCalls.push(o.body); return json({ok:true}); }
       if(u.includes('/api/face_crop')) return Promise.resolve(new Response('',{status:404}));
       return window.__realFetch(u,o); }; 0`);
@@ -70,9 +70,11 @@ if (status.faces) {
   await ev(`const r=document.querySelector('.group-row'); r.querySelector('input').value='Bob'; r.querySelector('button').click()`);
   check('assigning a group sends cluster and name', await waitFor(`window.__faceCalls.length===1`) && (await ev(`window.__faceCalls[0]`)).includes('"cluster":7') && (await ev(`window.__faceCalls[0]`)).includes('"name":"Bob"'));
   await ev(`document.querySelector('.person-row').click()`);
-  check('profile view shows faces, unconfirmed marked', await waitFor(`document.querySelectorAll('#person-faces .face').length===2 && document.querySelectorAll('#person-faces .face.auto').length===1`));
-  await ev(`document.querySelectorAll('#person-faces .face')[1].click(); document.getElementById('person-reject').click()`);
-  check('"not this person" sends the selected face', await waitFor(`window.__faceCalls.length===2`) && (await ev(`window.__faceCalls[1]`)).includes('"unassign"') && (await ev(`window.__faceCalls[1]`)).includes('[12]'));
+  check('profile view shows faces, unconfirmed marked', await waitFor(`document.querySelectorAll('#person-faces .face').length===4 && document.querySelectorAll('#person-faces .face.auto').length===3`));
+  await ev(`const f=document.querySelectorAll('#person-faces .face'); f[1].click(); f[3].dispatchEvent(new MouseEvent('click',{bubbles:true,shiftKey:true}))`);
+  check('shift+click selects a range of faces', await ev(`document.querySelectorAll('#person-faces .face.selected').length===3`));
+  await ev(`document.getElementById('person-reject').click()`);
+  check('"not this person" sends the selected face', await waitFor(`window.__faceCalls.length===2`) && (await ev(`window.__faceCalls[1]`)).includes('"unassign"') && (await ev(`window.__faceCalls[1]`)).includes('[12,13,14]'));
   await ev(`document.getElementById('people-close').click(); window.fetch=window.__realFetch; 0`);
   check('people dialog closes', await ev(`document.getElementById('people-modal').classList.contains('hidden')`));
 }

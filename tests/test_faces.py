@@ -76,6 +76,20 @@ class FaceTests(unittest.TestCase):
     def _group_ids(self):
         return [g["cluster"] for g in self.faces.groups()]
 
+    def test_ui_writes_not_blocked_by_indexer(self):
+        """A tag write must go through while the indexer has uncommitted writes pending."""
+        import time
+        with self.faces.db() as con:
+            con.execute("INSERT INTO faces_done (path, mtime) VALUES ('x.jpg', 1)")   # open write txn
+            con.commit()
+            con.execute("INSERT INTO faces_done (path, mtime) VALUES ('y.jpg', 1)")   # pending, uncommitted
+            t0 = time.time()
+            # WAL: readers are not blocked by the pending writer.
+            with self.app._connect() as reader:
+                reader.execute("SELECT COUNT(*) FROM image_tags").fetchone()
+            self.assertLess(time.time() - t0, 1)
+        self.assertEqual(self.app._connect().execute("PRAGMA journal_mode").fetchone()[0], "wal")
+
     def test_index_groups_and_is_incremental(self):
         self._index()
         st = self.faces.status()

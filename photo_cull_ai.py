@@ -342,7 +342,7 @@ class AIService:
     # -- storage --
 
     def _init_db(self):
-        with sqlite3.connect(self.app.db_path) as con:
+        with self.app._connect() as con:
             con.execute(
                 "CREATE TABLE IF NOT EXISTS embeddings "
                 "(path TEXT NOT NULL, model TEXT NOT NULL, mtime REAL, vec BLOB NOT NULL, "
@@ -368,7 +368,7 @@ class AIService:
         return default_model_id(self._providers or [("CPUExecutionProvider", "CPU")])
 
     def indexed_count(self, model_id: str = "") -> int:
-        with sqlite3.connect(self.app.db_path) as con:
+        with self.app._connect() as con:
             return con.execute(
                 "SELECT COUNT(*) FROM embeddings WHERE model = ?", (model_id or self.current_model(),)
             ).fetchone()[0]
@@ -459,7 +459,7 @@ class AIService:
             engine = self._ensure_engine()
             entries = self.app._list_images(root, True)
             model = engine.model_id
-            with sqlite3.connect(self.app.db_path) as con:
+            with self.app._connect() as con:
                 known = dict(con.execute("SELECT path, mtime FROM embeddings WHERE model = ?", (model,)))
             todo = []
             for abs_str, key, _name, _dir in entries:
@@ -484,9 +484,9 @@ class AIService:
             np = engine.np
             window = self.DECODE_WORKERS * 4        # photos decoded ahead of the encoder
             pending = deque()
-            commit_every = 64
+            commit_every = 16
             with ThreadPoolExecutor(max_workers=self.DECODE_WORKERS) as pool, \
-                    sqlite3.connect(self.app.db_path) as con:
+                    self.app._connect() as con:
                 feed = iter(todo)
 
                 def refill():
@@ -542,7 +542,7 @@ class AIService:
         if cached and cached[0] == model:
             return cached
         np = _np()
-        with sqlite3.connect(self.app.db_path) as con:
+        with self.app._connect() as con:
             rows = con.execute("SELECT path, vec FROM embeddings WHERE model = ?", (model,)).fetchall()
         paths = [r[0] for r in rows]
         dim = MODELS[model]["dim"]
@@ -598,7 +598,7 @@ class AIService:
         """
         np = _np()
         model, paths, matrix, index = self._load_matrix(self.current_model())
-        with sqlite3.connect(self.app.db_path) as con:
+        with self.app._connect() as con:
             tagged = [r[0] for r in con.execute("SELECT path FROM image_tags WHERE tag = ?", (tag,))]
             rejected = [r[0] for r in con.execute("SELECT path FROM tag_rejections WHERE tag = ?", (tag,))]
         pos = np.array(sorted({index[p] for p in tagged if p in index}), dtype=int)
@@ -640,7 +640,7 @@ class AIService:
 
     def suggest_summary(self, allowed: set | None):
         """For every tag: how many photos it has and how many likely candidates are in scope."""
-        with sqlite3.connect(self.app.db_path) as con:
+        with self.app._connect() as con:
             tags = [r[0] for r in con.execute("SELECT name FROM tags ORDER BY position, name")]
             counts = dict(con.execute("SELECT tag, COUNT(*) FROM image_tags GROUP BY tag"))
         result = []
@@ -655,7 +655,7 @@ class AIService:
         return result
 
     def reject_tag(self, keys: list, tag: str):
-        with sqlite3.connect(self.app.db_path) as con:
+        with self.app._connect() as con:
             con.executemany(
                 "INSERT OR IGNORE INTO tag_rejections (path, tag) VALUES (?, ?)", [(k, tag) for k in keys]
             )

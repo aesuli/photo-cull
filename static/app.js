@@ -3246,6 +3246,7 @@ let peopleTimer = 0;
 let peopleDirty = false;
 let openPerson = null;           // {id, name} while a profile is shown
 let selectedFaces = new Set();
+let faceAnchor = null;
 const peopleBusy = () => peopleInfo && ['downloading', 'indexing', 'grouping'].includes(peopleInfo.state);
 const faceUrl = (id) => `/api/face_crop?id=${id}`;
 
@@ -3410,6 +3411,7 @@ async function peoplePoll() {
 function showPerson(person) {
   openPerson = person;
   selectedFaces = new Set();
+  faceAnchor = null;
   setHidden('people-overview', true);
   setHidden('people-detail', false);
   document.getElementById('person-name').value = person.name;
@@ -3425,17 +3427,32 @@ async function renderPersonFaces() {
   const faces = await apiJson(`/api/faces_of?person=${openPerson.id}&limit=300`);
   selectedFaces = new Set([...selectedFaces].filter((id) => faces.some((f) => f.id === id)));
   grid.textContent = '';
-  for (const face of faces) {
+  const els = [];
+  if (!faces.some((f) => f.id === faceAnchor)) faceAnchor = null;
+  faces.forEach((face, index) => {
     const el = document.createElement('div');
     el.className = `face${face.confirmed ? '' : ' auto'}${selectedFaces.has(face.id) ? ' selected' : ''}`;
     el.title = face.path;
     el.appendChild(makeCrop(face.id));
-    el.addEventListener('click', () => {
-      if (selectedFaces.has(face.id)) selectedFaces.delete(face.id); else selectedFaces.add(face.id);
-      el.classList.toggle('selected', selectedFaces.has(face.id));
+    el.addEventListener('click', (e) => {
+      const anchorIndex = faceAnchor === null ? -1 : faces.findIndex((f) => f.id === faceAnchor);
+      if (e.shiftKey && anchorIndex >= 0) {
+        // Shift+click: select the whole range from the last clicked face.
+        window.getSelection()?.removeAllRanges();
+        const [from, to] = anchorIndex < index ? [anchorIndex, index] : [index, anchorIndex];
+        for (let i = from; i <= to; i++) {
+          selectedFaces.add(faces[i].id);
+          els[i].classList.add('selected');
+        }
+      } else {
+        if (selectedFaces.has(face.id)) selectedFaces.delete(face.id); else selectedFaces.add(face.id);
+        el.classList.toggle('selected', selectedFaces.has(face.id));
+        faceAnchor = face.id;
+      }
     });
+    els.push(el);
     grid.appendChild(el);
-  }
+  });
 }
 
 async function personAction(body, backToList = false) {

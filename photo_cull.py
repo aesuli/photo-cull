@@ -720,8 +720,17 @@ class PhotoCullingApp:
         self.ai = photo_cull_ai.AIService(self) if photo_cull_ai is not None else None
         self.api = ApiHandler(self)
 
+    def _connect(self):
+        """Open the database. WAL lets readers and the UI's small writes proceed while a
+        background indexer (AI / faces) is writing; the timeout covers brief write overlaps."""
+        con = sqlite3.connect(self.db_path, timeout=30)
+        con.execute("PRAGMA busy_timeout = 30000")
+        con.execute("PRAGMA synchronous = NORMAL")
+        return con
+
     def _init_db(self):
-        with sqlite3.connect(self.db_path) as con:
+        with self._connect() as con:
+            con.execute("PRAGMA journal_mode = WAL")
             con.execute(
                 "CREATE TABLE IF NOT EXISTS ratings "
                 "(path TEXT PRIMARY KEY, rating TEXT NOT NULL)"
@@ -757,11 +766,11 @@ class PhotoCullingApp:
             )
 
     def _get_settings(self) -> dict:
-        with sqlite3.connect(self.db_path) as con:
+        with self._connect() as con:
             return dict(con.execute("SELECT key, value FROM settings").fetchall())
 
     def _save_settings(self, values: dict):
-        with sqlite3.connect(self.db_path) as con:
+        with self._connect() as con:
             con.executemany(
                 "INSERT INTO settings (key, value) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -769,16 +778,16 @@ class PhotoCullingApp:
             )
 
     def _get_all_ratings(self) -> dict:
-        with sqlite3.connect(self.db_path) as con:
+        with self._connect() as con:
             return dict(con.execute("SELECT path, rating FROM ratings").fetchall())
 
     def _get_all_image_metadata(self) -> dict:
-        with sqlite3.connect(self.db_path) as con:
+        with self._connect() as con:
             rows = con.execute("SELECT path, date, time, exif, mtime FROM image_metadata").fetchall()
         return {r[0]: (r[1] or "", r[2] or "", r[3] or "", int(r[4] or 0)) for r in rows}
 
     def _get_all_image_tags(self) -> dict:
-        with sqlite3.connect(self.db_path) as con:
+        with self._connect() as con:
             rows = con.execute(
                 "SELECT it.path, it.tag FROM image_tags it "
                 "JOIN tags t ON t.name = it.tag ORDER BY t.position, t.name"
@@ -794,16 +803,16 @@ class PhotoCullingApp:
         return faces.people_by_path() if faces is not None else {}
 
     def _list_tags(self) -> list[dict]:
-        with sqlite3.connect(self.db_path) as con:
+        with self._connect() as con:
             rows = con.execute("SELECT name, color FROM tags ORDER BY position, name").fetchall()
         return [{"name": n, "color": c} for n, c in rows]
 
     def _tag_exists(self, name: str) -> bool:
-        with sqlite3.connect(self.db_path) as con:
+        with self._connect() as con:
             return con.execute("SELECT 1 FROM tags WHERE name = ?", (name,)).fetchone() is not None
 
     def _save_tag(self, name: str, color: str, old_name: str = ""):
-        with sqlite3.connect(self.db_path) as con:
+        with self._connect() as con:
             if old_name and old_name != name:
                 if con.execute("SELECT 1 FROM tags WHERE name = ?", (name,)).fetchone():
                     raise ValueError(f"Tag '{name}' already exists")
@@ -824,13 +833,13 @@ class PhotoCullingApp:
                 )
 
     def _delete_tag(self, name: str):
-        with sqlite3.connect(self.db_path) as con:
+        with self._connect() as con:
             con.execute("DELETE FROM image_tags WHERE tag = ?", (name,))
             con.execute("DELETE FROM tag_rejections WHERE tag = ?", (name,))
             con.execute("DELETE FROM tags WHERE name = ?", (name,))
 
     def _apply_tag(self, keys: list[str], tag: str, add: bool):
-        with sqlite3.connect(self.db_path) as con:
+        with self._connect() as con:
             if add:
                 con.executemany(
                     "INSERT OR IGNORE INTO image_tags (path, tag) VALUES (?, ?)",
@@ -874,7 +883,7 @@ class PhotoCullingApp:
 
     def _get_rating(self, abs_path: Path) -> str:
         key = self._rating_key(abs_path)
-        with sqlite3.connect(self.db_path) as con:
+        with self._connect() as con:
             row = con.execute(
                 "SELECT rating FROM ratings WHERE path = ?", (key,)
             ).fetchone()
@@ -882,7 +891,7 @@ class PhotoCullingApp:
 
     def _set_rating(self, abs_path: Path, rating: str):
         key = self._rating_key(abs_path)
-        with sqlite3.connect(self.db_path) as con:
+        with self._connect() as con:
             con.execute(
                 "INSERT INTO ratings (path, rating) VALUES (?, ?) "
                 "ON CONFLICT(path) DO UPDATE SET rating = excluded.rating",
@@ -891,7 +900,7 @@ class PhotoCullingApp:
 
     def _clear_rating(self, abs_path: Path):
         key = self._rating_key(abs_path)
-        with sqlite3.connect(self.db_path) as con:
+        with self._connect() as con:
             con.execute("DELETE FROM ratings WHERE path = ?", (key,))
 
     def _file_modified_metadata(self, abs_path: Path):
@@ -992,7 +1001,7 @@ class PhotoCullingApp:
         dir_rels = {entry[3] for entry in entries}
         current_keys = {entry[1] for entry in entries}
 
-        with sqlite3.connect(self.db_path) as con:
+        with self._connect() as con:
             known = {
                 row[0]: (row[1], row[2])
                 for row in con.execute("SELECT path, mtime, size FROM image_metadata")
