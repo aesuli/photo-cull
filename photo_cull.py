@@ -1317,7 +1317,6 @@ class PhotoCullingApp:
             <button type="submit" id="ai-search-btn" title="Search the current folder scope">Search</button>
         </form>
         <button id="ai-similar-btn" class="hidden" title="Find photos similar to the active photo">Similar</button>
-        <button id="ai-suggest-btn" class="hidden" title="Suggest photos for the tag selected in the tag filter (all tags: AI dialog)">Suggest</button>
         <span id="suggest-actions" class="hidden">
             <button id="suggest-accept" type="button" title="Add the tag to the selected photos">Accept selected</button>
             <button id="suggest-reject" type="button" title="Do not suggest the selected photos for this tag again">Reject selected</button>

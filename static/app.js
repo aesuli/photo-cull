@@ -1861,7 +1861,7 @@ const aiSimilarBtn = document.getElementById('ai-similar-btn');
 const aiBtn = document.getElementById('ai-btn');
 const searchBadge = document.getElementById('search-badge');
 const suggestActions = document.getElementById('suggest-actions');
-const aiSuggestBtn = document.getElementById('ai-suggest-btn');
+let aiEnabled = false;   // AI edition with a usable engine: tags get a Suggest button
 const peopleModal = document.getElementById('people-modal');
 const peopleBtn = document.getElementById('people-btn');
 const personFilterSelect = document.getElementById('person-filter');
@@ -2115,7 +2115,16 @@ function renderTagsDialog() {
     del.textContent = 'Delete';
     del.addEventListener('click', () => deleteTag(tag.name));
 
-    row.append(color, name, keyBtn, del);
+    row.append(color, name, keyBtn);
+    if (aiEnabled) {
+      const suggest = document.createElement('button');
+      suggest.type = 'button';
+      suggest.textContent = 'Suggest';
+      suggest.title = `Suggest more photos for “${tag.name}”, learned from the photos already tagged`;
+      suggest.addEventListener('click', () => aiReviewTag(tag.name));
+      row.append(suggest);
+    }
+    row.append(del);
     tagsList.appendChild(row);
   }
 }
@@ -3164,6 +3173,7 @@ document.addEventListener('keydown', (event) => {
 /* Tag suggestions */
 function aiReviewTag(tag) {
   closeAiDialog();
+  closeTagsDialog();
   tagFilter = '';                    // the tag filter would hide every candidate
   tagFilterSelect.value = '';
   aiRunSearch(`/api/ai_suggest?tag=${encodeURIComponent(tag)}&${aiScopeParams()}`, `Suggested for “${tag}”`, tag);
@@ -3191,10 +3201,6 @@ async function suggestionAction(endpoint, body) {
 
 document.getElementById('suggest-accept').addEventListener('click', () => suggestionAction('tag_apply', { mode: 'add' }));
 document.getElementById('suggest-reject').addEventListener('click', () => suggestionAction('ai_reject', {}));
-aiSuggestBtn.addEventListener('click', () => {
-  if (tagFilter && tagFilter !== NO_TAG_FILTER) aiReviewTag(tagFilter);
-  else openAiDialog();
-});
 
 async function aiAnalyzeTags() {
   const list = document.getElementById('ai-tags-list');
@@ -3607,7 +3613,9 @@ aiStopBtn.addEventListener('click', () => aiPost('ai_stop'));
     loadPeople();
   }
   if (!info || !info.available) return;
-  [aiSearchForm, aiSimilarBtn, aiSuggestBtn, aiBtn].forEach((el) => el.classList.remove('hidden'));
+  [aiSearchForm, aiSimilarBtn, aiBtn].forEach((el) => el.classList.remove('hidden'));
+  aiEnabled = true;
+  renderTagsDialog();
   if (['downloading', 'loading', 'indexing'].includes(info.state)) openAiDialog();
 })();
 

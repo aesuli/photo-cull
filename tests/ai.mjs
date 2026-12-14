@@ -40,6 +40,12 @@ if (status.available) {
   check('reject removes the photo and calls the API', await waitFor(`imageList.length===${total - 2}`) && (await ev(`window.__calls[1]`)).includes('ai_reject'));
   await ev(`document.getElementById('search-badge').click()`);
   check('suggestion actions hidden after leaving', await waitFor(`document.getElementById('suggest-actions').classList.contains('hidden') && !suggestTag`));
+  // Suggest lives in the Tags dialog: one button per tag, between the shortcut and Delete.
+  check('no Suggest button in the main bar', await ev(`!document.getElementById('ai-suggest-btn')`));
+  await ev(`tagDefs=[{name:'zz',color:'#ff0000'}]; openTagsDialog()`);
+  check('tag row has Suggest between shortcut and Delete', await ev(`(()=>{const k=[...document.querySelector('#tags-modal .tag-row').children].map(e=>e.textContent.trim()); const i=k.indexOf('Suggest'); return i>0 && k[i+1]==='Delete';})()`));
+  await ev(`window.__sg=[]; aiRunSearch=(u,l,t)=>window.__sg.push(u+'|'+t); [...document.querySelectorAll('#tags-modal .tag-row button')].find(b=>b.textContent==='Suggest').click()`);
+  check('Suggest reviews that tag and closes the dialog', (await ev(`window.__sg[0]`)).includes('tag=zz') && await ev(`document.getElementById('tags-modal').classList.contains('hidden')`));
 }
 
 if (status.faces) {

@@ -1144,7 +1144,7 @@ input[type="color"] {
 /* ── AI search ──────────────────────────────────────────────── */
 #ai-search-form { display: inline-flex; gap: 4px; }
 #ai-search-form.hidden, #ai-similar-btn.hidden, #search-badge.hidden, #ai-btn.hidden,
-#ai-suggest-btn.hidden, #suggest-actions.hidden, #people-btn.hidden, #person-filter.hidden { display: none; }
+#suggest-actions.hidden, #people-btn.hidden, #person-filter.hidden { display: none; }
 #suggest-actions { display: inline-flex; gap: 4px; }
 #ai-search-input {
   width: 15rem;
@@ -1154,7 +1154,7 @@ input[type="color"] {
   border-radius: 4px;
   padding: 3px 8px;
 }
-#ai-search-btn, #ai-similar-btn, #ai-btn, #people-btn, #ai-suggest-btn, #people-modal button, #suggest-actions button, #search-badge, .ai-actions button, .ai-tag-row button {
+#ai-search-btn, #ai-similar-btn, #ai-btn, #people-btn, #people-modal button, #suggest-actions button, #search-badge, .ai-actions button, .ai-tag-row button {
   padding: 4px 10px;
   background: var(--bg-control);
   border: 1px solid var(--border-control);
