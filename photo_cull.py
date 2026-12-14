@@ -586,13 +586,17 @@ class ApiHandler:
     @cherrypy.tools.json_in()
     @cherrypy.tools.json_out()
     def faces_edit(self):
-        """Edit profiles. Payload {action, ...}: assign {faceIds|cluster, personId|name}, unassign {faceIds},
+        """Edit profiles. Payload {action, ...}: assign {faceIds|cluster, personId|name},
+        assign_photos {paths, personId|name}, unassign {faceIds},
         confirm {faceIds}, rename {personId, name}, delete {personId}, merge {source, target}."""
         faces = self._faces()
         p = cherrypy.request.json or {}
         action = str(p.get("action", ""))
         ids = [i for i in (self._int(v) for v in p.get("faceIds", []) or []) if i is not None]
         try:
+            if action == "assign_photos":
+                paths = [str(v) for v in p.get("paths", []) or [] if isinstance(v, str)]
+                return {"ok": True, **faces.assign_photos(paths, self._int(p.get("personId")), str(p.get("name", "")))}
             if action == "assign":
                 pid = faces.assign(ids, self._int(p.get("cluster")), self._int(p.get("personId")), str(p.get("name", "")))
                 return {"ok": True, "personId": pid}
@@ -1325,6 +1329,7 @@ class PhotoCullingApp:
         </form>
         <button id="ai-similar-btn" class="hidden" title="Find photos similar to the active photo">Similar</button>
         <button id="people-btn" class="hidden" title="Face recognition and people profiles">People</button>
+        <button id="assign-person-btn" class="hidden" title="Say who is in the selected photos (Shift+P)">Name person</button>
         <button id="ai-btn" class="hidden" title="AI index and settings">AI</button>
         <button id="download-btn" title="Download selected images (Z)">Download</button>
         <button id="theme-toggle" title="Cycle theme: light, dark, system">Theme: System</button>
@@ -1389,6 +1394,25 @@ class PhotoCullingApp:
                 </form>
                 <p id="tags-error" class="dialog-error"></p>
                 <p class="dialog-hint">Click a tag's key button to assign a shortcut that toggles it on the selected images.</p>
+            </div>
+        </div>
+    </div>
+    <div id="assign-modal" class="dialog-modal hidden" role="dialog" aria-modal="true" aria-labelledby="assign-title">
+        <div class="dialog-panel">
+            <div class="dialog-head">
+                <h2 id="assign-title">Who is in the selected photos?</h2>
+                <button id="assign-close" type="button">Close</button>
+            </div>
+            <div class="dialog-body">
+                <form id="assign-form" autocomplete="off">
+                    <p id="assign-count" class="dialog-hint"></p>
+                    <div class="ai-row">
+                        <input id="assign-name" type="text" maxlength="40" list="people-names" placeholder="Person name (existing or new)">
+                        <button type="submit">Assign</button>
+                    </div>
+                </form>
+                <p id="assign-error" class="dialog-error"></p>
+                <p class="dialog-hint">In each photo, the face that looks most like this person is confirmed (the largest face, for a new person). Faces already confirmed as someone else are left alone. Detect faces first in the People dialog.</p>
             </div>
         </div>
     </div>

@@ -121,6 +121,23 @@ class FaceTests(unittest.TestCase):
         self.faces.confirm([auto[0]["id"]])
         self.assertEqual(self.faces.status()["toCheck"], 0)
 
+    def test_assign_selected_photos_to_a_person(self):
+        self._index()
+        with self.faces.db() as con:
+            all_paths = [r[0] for r in con.execute("SELECT path FROM faces ORDER BY id")]
+        red = [p for p in all_paths if p.startswith("red")]
+        out = self.faces.assign_photos(red[:2], name="Alice")
+        self.assertEqual(sorted(out["paths"]), sorted(red[:2]))
+        self.assertEqual(self.faces.people_by_path()[red[0]], ["Alice"])
+        # Same photos again: nothing to do.  Unknown path: no faces.  Other photos of her get matched.
+        again = self.faces.assign_photos(red[:2] + ["nope.jpg"], name="alice")
+        self.assertEqual((again["paths"], again["already"], again["noFaces"]), ([], 2, 1))
+        people = {p["name"]: p for p in self.faces.people()}
+        self.assertEqual(people["Alice"]["faces"], 6)
+        self.assertEqual(people["Alice"]["toCheck"], 4)
+        blue = [p for p in all_paths if p.startswith("blue")][:1]
+        self.assertTrue(self.faces.assign_photos(blue, name="Bob")["paths"])
+
     def test_not_this_person_is_remembered(self):
         self._index()
         red_group = next(g for g in self.faces.groups() if "red" in self._path_of(g["faces"][0]))

@@ -531,6 +531,38 @@ class FaceService:
             self.rematch(con)
         return pid
 
+    def assign_photos(self, paths: list, person_id=None, name: str = "") -> dict:
+        """Say that each of these photos shows one person. In every photo the face that most
+        resembles the person's confirmed faces (or the largest one, for a new profile) is confirmed
+        as that person; faces already confirmed as somebody else are left alone."""
+        import numpy as np
+        with self.db() as con:
+            pid = self._person_id(con, person_id, name)
+            pname = con.execute("SELECT name FROM people WHERE id = ?", (pid,)).fetchone()[0]
+            _i, _p, members = self._load_vectors(con, "person_id = ? AND confirmed = 1", (pid,))
+            assigned, no_faces, already = [], 0, 0
+            for path in dict.fromkeys(str(p) for p in paths):
+                rows = con.execute(
+                    "SELECT id, person_id, confirmed, score * w * h, vec FROM faces WHERE path IN (?, ?)",
+                    (path, path.replace("/", "\\"))).fetchall()
+                if any(r[1] == pid and r[2] for r in rows):
+                    already += 1
+                    continue
+                candidates = [r for r in rows if not (r[2] and r[1] is not None)]
+                if not candidates:
+                    no_faces += 1
+                    continue
+                if len(members):
+                    vecs = np.frombuffer(b"".join(r[4] for r in candidates), dtype="float32").reshape(len(candidates), -1)
+                    best = candidates[int(np.argmax((vecs @ members.T).max(axis=1)))]
+                else:
+                    best = max(candidates, key=lambda r: r[3] or 0)
+                con.execute("UPDATE faces SET person_id = ?, confirmed = 1, cluster = NULL WHERE id = ?", (pid, best[0]))
+                con.execute("DELETE FROM face_rejections WHERE face_id = ? AND person_id = ?", (best[0], pid))
+                assigned.append(path)
+            self.rematch(con)
+        return {"personId": pid, "name": pname, "paths": assigned, "noFaces": no_faces, "already": already}
+
     def unassign(self, face_ids: list):
         """'Not this person': the faces leave their profile and are never matched to it again."""
         with self.db() as con:

@@ -29,6 +29,10 @@ if (status.available) {
   await ev(`document.getElementById('search-badge').click()`);
   check('leaving search reloads the folder', await waitFor(`!searchQuery && imageList.length>=3 && grid.dataset.loading==='false' && document.getElementById('search-badge').classList.contains('hidden')`));
 
+  // Keyboard shortcut for Similar (registered only when the AI engine is usable).
+  check('Similar shortcut is registered', await ev(`getAllActions().some(a=>a.id==='similar')`));
+  await ev(`window.__sim=[]; aiRunSearch=(u,l)=>window.__sim.push(u+'|'+l); selectOnly(0); activeIndex=0; document.dispatchEvent(new KeyboardEvent('keydown',{key:'M',code:'KeyM',shiftKey:true,bubbles:true}))`);
+  check('Shift+M runs a similar-photo search', await waitFor(`window.__sim.length===1`) && (await ev(`window.__sim[0]`)).includes('ai_similar?path='));
   // Tag suggestion review: accept / reject drop the selected photos from the view and call the API.
   await ev(`window.__calls=[]; const realFetch=window.fetch; window.fetch=(u,o)=>{ if(String(u).includes('tag_apply')||String(u).includes('ai_reject')){ window.__calls.push(String(u)+' '+(o&&o.body)); return Promise.resolve(new Response('{}',{status:200})); } return realFetch(u,o); }; 0`);
   await ev(`showSearchResults('Suggested for “x”', allImages.slice(), 'x')`);
@@ -70,6 +74,13 @@ if (status.faces) {
       if(u.includes('/api/faces_edit')){ window.__faceCalls.push(o.body); return json({ok:true}); }
       if(u.includes('/api/face_crop')) return Promise.resolve(new Response('',{status:404}));
       return window.__realFetch(u,o); }; 0`);
+  // Name the person in the selected photos from the grid.
+  check('Name person button visible', await ev(`!document.getElementById('assign-person-btn').classList.contains('hidden')`));
+  await ev(`window.__assign=[]; const rf=window.fetch; window.fetch=(u,o)=>{ if(String(u).includes('faces_edit')){ window.__assign.push(o.body); return Promise.resolve(new Response(JSON.stringify({ok:true,name:'Zed',paths:[allImages[0].path],noFaces:0,already:0}),{status:200,headers:{'Content-Type':'application/json'}})); } if(String(u).includes('faces_people')) return Promise.resolve(new Response(JSON.stringify([{id:5,name:'Zed',faces:1,photos:1,toCheck:0,sample:1}]),{status:200,headers:{'Content-Type':'application/json'}})); return rf(u,o); }; 0`);
+  await ev(`selectOnly(0); activeIndex=0; document.getElementById('assign-person-btn').click(); document.getElementById('assign-name').value='Zed'; document.getElementById('assign-form').dispatchEvent(new Event('submit',{cancelable:true}))`);
+  check('assigning selected photos sends their paths and the name', await waitFor(`window.__assign.length===1`) && (await ev(`window.__assign[0]`)).includes('assign_photos') && (await ev(`window.__assign[0]`)).includes('"name":"Zed"'));
+  check('person chip appears on the photo and dialog closes', await waitFor(`document.getElementById('assign-modal').classList.contains('hidden') && allImages[0].people.includes('Zed')`));
+  await ev(`window.fetch=rf; allImages[0].people=[]; peopleList=[]; refreshPersonFilterOptions(); 0`);
   await ev(`document.getElementById('people-btn').click()`);
   check('people dialog lists profiles and groups', await waitFor(`document.querySelectorAll('.person-row').length===1 && document.querySelectorAll('.group-row').length===1 && document.getElementById('people-summary').textContent.includes('9 faces')`));
   check('profile shows its to-verify badge', await ev(`document.querySelector('.person-row .verify').textContent.includes('1')`));

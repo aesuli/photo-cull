@@ -1861,9 +1861,12 @@ const aiSimilarBtn = document.getElementById('ai-similar-btn');
 const aiBtn = document.getElementById('ai-btn');
 const searchBadge = document.getElementById('search-badge');
 const suggestActions = document.getElementById('suggest-actions');
+let facesEnabled = false;  // AI edition with face recognition: the grid can name people
 let aiEnabled = false;   // AI edition with a usable engine: tags get a Suggest button
 const peopleModal = document.getElementById('people-modal');
 const peopleBtn = document.getElementById('people-btn');
+const assignModal = document.getElementById('assign-modal');
+const assignPersonBtn = document.getElementById('assign-person-btn');
 const personFilterSelect = document.getElementById('person-filter');
 const tagsBtn         = document.getElementById('tags-btn');
 const tagsModal       = document.getElementById('tags-modal');
@@ -2243,6 +2246,8 @@ const ACTIONS = [
   { id: 'download', group: 'Other', label: 'Download selected image(s)', defaultKey: 'Shift+d', run: () => openDownloadConfirm() },
   { id: 'help', group: 'Other', label: 'Show/hide this help panel', defaultKey: '?', run: () => toggleHelp() },
   { id: 'tags-dialog', group: 'Other', label: 'Manage tags', defaultKey: 'Shift+t', run: () => openTagsDialog() },
+  { id: 'similar', group: 'Other', needs: 'ai', label: 'Find photos similar to the active photo', defaultKey: 'Shift+m', run: () => runSimilar() },
+  { id: 'assign-person', group: 'Other', needs: 'faces', label: 'Say who is in the selected photos', defaultKey: 'Shift+p', run: () => openAssignDialog() },
   { id: 'shortcuts-dialog', group: 'Other', label: 'Customize keyboard shortcuts', defaultKey: 'Shift+k', run: () => openShortcutsDialog() },
 ];
 
@@ -2257,7 +2262,8 @@ function getAllActions() {
     id: `tag:${tag.name}`, group: 'Tags', context: 'any', label: `Toggle tag "${tag.name}" on selected image(s)`, defaultKey: '',
     run: () => toggleTagOnTargets(tag.name),
   }));
-  return [...ACTIONS, ...tagActions];
+  const on = { ai: aiEnabled, faces: facesEnabled };
+  return [...ACTIONS.filter((a) => !a.needs || on[a.needs]), ...tagActions];
 }
 
 function actionById(id) {
@@ -2553,7 +2559,8 @@ function closeShortcutsDialog() {
 
 function isDialogOpen() {
   return !tagsModal.classList.contains('hidden') || !shortcutsModal.classList.contains('hidden')
-    || !aiModal.classList.contains('hidden') || !peopleModal.classList.contains('hidden');
+    || !aiModal.classList.contains('hidden') || !peopleModal.classList.contains('hidden')
+    || !assignModal.classList.contains('hidden');
 }
 
 document.getElementById('shortcuts-close').addEventListener('click', closeShortcutsDialog);
@@ -2577,7 +2584,8 @@ document.addEventListener('keydown', (event) => {
   if (isDialogOpen()) {
     if (event.key === 'Escape') {
       event.preventDefault();
-      if (!peopleModal.classList.contains('hidden')) closePeopleDialog();
+      if (!assignModal.classList.contains('hidden')) closeAssignDialog();
+      else if (!peopleModal.classList.contains('hidden')) closePeopleDialog();
       else if (!aiModal.classList.contains('hidden')) closeAiDialog();
       else if (!shortcutsModal.classList.contains('hidden')) closeShortcutsDialog(); else closeTagsDialog();
     }
@@ -3156,13 +3164,14 @@ aiSearchInput.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') aiSearchInput.blur();
   event.stopPropagation();
 });
-aiSimilarBtn.addEventListener('click', () => {
+function runSimilar() {
   const index = fullPageIndex >= 0 ? fullPageIndex : activeIndex;
   const item = imageList[index];
-  if (!item) return;
+  if (!item) return false;
   if (fullPageIndex >= 0) closeFullPage();
   aiRunSearch(`/api/ai_similar?path=${encodeURIComponent(item.path)}&${aiScopeParams()}`, `Similar to ${item.name}`);
-});
+}
+aiSimilarBtn.addEventListener('click', runSimilar);
 searchBadge.addEventListener('click', () => loadImages(currentDir));
 document.addEventListener('keydown', (event) => {
   if (event.key !== '/' || !aiInfo || !aiInfo.available || isDialogOpen()) return;
@@ -3531,6 +3540,45 @@ function closePeopleDialog() {
   }
 }
 peopleBtn.addEventListener('click', openPeopleDialog);
+
+/* Name the person in the selected photos straight from the grid */
+function openAssignDialog() {
+  const paths = getSelectedPaths();
+  if (paths.length === 0) return false;
+  setHelpVisible(false);
+  document.getElementById('assign-count').textContent = `${paths.length} selected photo${paths.length > 1 ? 's' : ''}`;
+  document.getElementById('assign-error').textContent = '';
+  assignModal.classList.remove('hidden');
+  const input = document.getElementById('assign-name');
+  input.value = '';
+  input.focus();
+}
+function closeAssignDialog() { assignModal.classList.add('hidden'); }
+assignPersonBtn.addEventListener('click', openAssignDialog);
+document.getElementById('assign-close').addEventListener('click', closeAssignDialog);
+assignModal.addEventListener('click', (e) => { if (e.target === assignModal) closeAssignDialog(); });
+document.getElementById('assign-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = document.getElementById('assign-name').value.trim();
+  const error = document.getElementById('assign-error');
+  const paths = getSelectedPaths();
+  if (!name) { error.textContent = 'Type a name.'; return; }
+  try {
+    const out = await facesEdit({ action: 'assign_photos', paths, name });
+    const done = new Set(out.paths);
+    for (const item of allImages) {
+      if (done.has(item.path) && !(item.people || []).includes(out.name)) {
+        item.people = [...(item.people || []), out.name].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+      }
+    }
+    closeAssignDialog();
+    await loadPeople();
+    refreshAllTagChips();
+    peopleDirty = true;      // other photos may now be matched automatically
+    const skipped = out.noFaces ? ` ${out.noFaces} had no usable face (is face detection done?).` : '';
+    if (out.noFaces || out.paths.length === 0) window.alert(`${out.paths.length} photo(s) assigned to “${out.name}”.${skipped}`);
+  } catch (err) { error.textContent = err.message; }
+});
 document.getElementById('people-close').addEventListener('click', closePeopleDialog);
 peopleModal.addEventListener('click', (e) => { if (e.target === peopleModal) closePeopleDialog(); });
 
@@ -3613,12 +3661,16 @@ aiStopBtn.addEventListener('click', () => aiPost('ai_stop'));
 (async function initAI() {
   const info = await aiFetchStatus();
   if (info && info.faces) {
+    facesEnabled = true;
     peopleBtn.classList.remove('hidden');
+    assignPersonBtn.classList.remove('hidden');
+    rebuildKeyIndex();
     loadPeople();
   }
   if (!info || !info.available) return;
   [aiSearchForm, aiSimilarBtn, aiBtn].forEach((el) => el.classList.remove('hidden'));
   aiEnabled = true;
+  rebuildKeyIndex();
   renderTagsDialog();
   if (['downloading', 'loading', 'indexing'].includes(info.state)) openAiDialog();
 })();
