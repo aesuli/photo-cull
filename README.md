@@ -187,6 +187,19 @@ Output: `dist/PhotoCull.app`
 
 [BSD 3-Clause License](LICENSE).
 
+### AI edition: third-party models and libraries
+
+The AI edition downloads these models on first use (they are not part of this repository or of the executables). Each keeps its own license, also listed in the help panel (`?`):
+
+| Model | Used for | License |
+|---|---|---|
+| [NLLB-CLIP SigLIP base](https://huggingface.co/visheratin/nllb-clip-base-siglip) (Visheratin; ONNX export by Immich) | search, similar photos, tag suggestions (default with a GPU) | **CC BY-NC 4.0: non-commercial use only** |
+| [CLIP ViT-B/32 XLM-Roberta base, LAION-5B](https://huggingface.co/laion/CLIP-ViT-B-32-xlm-roberta-base-laion5B-s13B-b90k) (OpenCLIP / LAION; ONNX export by Immich) | same, light model (default on CPU) | MIT |
+| [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) (Shiqi Yu, OpenCV Zoo) | face detection | MIT |
+| [SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) (Zhong et al., OpenCV Zoo) | face recognition | Apache-2.0 |
+
+For commercial use pick the XLM-Roberta model in the *AI* dialog. The libraries bundled in the AI executables are ONNX Runtime (MIT), OpenCV (Apache-2.0), NumPy (BSD-3-Clause) and Hugging Face Tokenizers (Apache-2.0). Note that the models' training data (LAION-5B and others) may carry its own terms.
+
 ## Tests
 
 ```

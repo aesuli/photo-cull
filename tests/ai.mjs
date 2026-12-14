@@ -9,6 +9,7 @@ const status = await json(`fetch('/api/ai_status').then(r=>r.text())`);
 const visible = await ev(`!document.getElementById('ai-search-form').classList.contains('hidden')`);
 check('UI visibility matches the edition', visible === Boolean(status.available), JSON.stringify({ edition: status.edition, available: status.available }));
 
+check('licenses of models shown in help only in the AI edition', await ev(`(()=>{const c=document.getElementById('help-credits'); const shown=!c.classList.contains('hidden'); return shown===${Boolean(status.available)} && (!shown || (c.textContent.includes('CC BY-NC 4.0') && c.textContent.includes('MIT') && c.textContent.includes('Apache-2.0')));})()`));
 if (status.available) {
   await ev(`document.getElementById('ai-btn').click()`);
   check('AI dialog opens with the status summary', await waitFor(`!document.getElementById('ai-modal').classList.contains('hidden') && document.getElementById('ai-summary').textContent.includes('Device:')`));

@@ -581,6 +581,19 @@ body[data-keyboard-target="tree"] #sidebar:not(.hidden) {
   opacity: 0.9;
 }
 
+#help-credits {
+  margin-top: 8px;
+  max-width: 560px;
+  font-size: 0.8rem;
+  text-align: left;
+}
+#help-credits.hidden, #help-credits li.hidden { display: none; }
+#help-credits summary { cursor: pointer; text-align: center; opacity: 0.9; }
+#help-credits p { margin: 6px 0; opacity: 0.85; }
+#help-credits ul { margin: 4px 0 0; padding-left: 18px; }
+#help-credits li { margin: 3px 0; }
+#help-credits a { color: inherit; text-decoration: underline; }
+
 #help-panel {
   width: min(720px, 96vw);
   max-height: 86vh;

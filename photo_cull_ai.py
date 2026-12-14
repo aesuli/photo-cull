@@ -30,7 +30,7 @@ HF_BASE = "https://huggingface.co/{repo}/resolve/main/{file}"
 # Pre-exported ONNX CLIP models with a multilingual text tower (published by the Immich project).
 MODELS = {
     "nllb-siglip": {
-        "label": "NLLB-CLIP SigLIP base (200 languages, best quality, ~2 GB)",
+        "label": "NLLB-CLIP SigLIP base (200 languages, best quality, ~2 GB, non-commercial license CC BY-NC 4.0)",
         "repo": "immich-app/nllb-clip-base-siglip__v1",
         "files": {
             "visual/model.onnx": 372_841_652,
@@ -41,7 +41,7 @@ MODELS = {
         "dim": 768,
     },
     "xlm-vit-b32": {
-        "label": "XLM-Roberta ViT-B/32 (~100 languages, light and fast, ~1.4 GB)",
+        "label": "XLM-Roberta ViT-B/32 (~100 languages, light and fast, ~1.4 GB, MIT license)",
         "repo": "immich-app/XLM-Roberta-Base-ViT-B-32__laion5b_s13b_b90k",
         "files": {
             "visual/model.onnx": 351_613_724,

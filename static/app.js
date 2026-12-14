@@ -3660,6 +3660,11 @@ aiStopBtn.addEventListener('click', () => aiPost('ai_stop'));
 
 (async function initAI() {
   const info = await aiFetchStatus();
+  const credits = document.getElementById('help-credits');
+  credits.querySelectorAll('li[data-needs]').forEach((li) => {
+    li.classList.toggle('hidden', !(li.dataset.needs === 'faces' ? info && info.faces : info && info.available));
+  });
+  credits.classList.toggle('hidden', !(info && (info.available || info.faces)));
   if (info && info.faces) {
     facesEnabled = true;
     peopleBtn.classList.remove('hidden');

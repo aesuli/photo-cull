@@ -1368,6 +1368,17 @@ class PhotoCullingApp:
                 <h2 id="help-app-name">Photo Cull</h2>
                 <p id="help-copyright">Copyright 2026 <a href="https://www.esuli.it" target="_blank" rel="noopener noreferrer">Andrea Esuli</a></p>
                 <p id="help-license">License: <a href="/license" target="_blank" rel="noopener noreferrer">BSD 3-Clause</a></p>
+                <details id="help-credits" class="hidden">
+                    <summary>AI edition: third-party models and libraries</summary>
+                    <p>The models below are downloaded on first use and are not covered by the Photo Cull license. Each keeps its own license.</p>
+                    <ul>
+                        <li data-needs="ai"><a href="https://huggingface.co/visheratin/nllb-clip-base-siglip" target="_blank" rel="noopener noreferrer">NLLB-CLIP SigLIP base</a> (search, similar photos, tag suggestions), by Visheratin, ONNX export by Immich: <strong>CC BY-NC 4.0, non-commercial use only</strong>. Choose the XLM-Roberta model in the AI dialog for commercial use.</li>
+                        <li data-needs="ai"><a href="https://huggingface.co/laion/CLIP-ViT-B-32-xlm-roberta-base-laion5B-s13B-b90k" target="_blank" rel="noopener noreferrer">CLIP ViT-B/32 XLM-Roberta base, LAION-5B</a> (same uses), OpenCLIP / LAION, ONNX export by Immich: MIT.</li>
+                        <li data-needs="faces"><a href="https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet" target="_blank" rel="noopener noreferrer">YuNet</a> face detector, by Shiqi Yu, from the OpenCV Zoo: MIT.</li>
+                        <li data-needs="faces"><a href="https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface" target="_blank" rel="noopener noreferrer">SFace</a> face recognition, by Zhong et al., from the OpenCV Zoo: Apache-2.0.</li>
+                        <li data-needs="ai">Libraries: ONNX Runtime (MIT), OpenCV (Apache-2.0), NumPy (BSD-3-Clause), Hugging Face Tokenizers (Apache-2.0).</li>
+                    </ul>
+                </details>
             </div>
             <div id="help-head">
                 <h2 id="help-title">Photo Cull Help</h2>
