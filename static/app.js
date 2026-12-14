@@ -63,6 +63,7 @@ window.addEventListener('pagehide', flushPrefs);
 let allImages  = [];   // everything returned by the server for the current folder
 let imageList  = [];   // allImages after the tag filter, sorted: [{name, path, date, time, exif, rating, tags}, …]
 let tagDefs    = [];   // [{name, color}]
+let suggestTag = '';   // tag under review while the grid shows tag suggestions
 let searchQuery = '';  // non-empty while the grid shows AI search results (kept in relevance order)
 let tagFilter  = '';   // '' = all, '__none__' = untagged, otherwise a tag name
 let ratingFilter = ''; // '' = any, 'none', 'eq:N', 'gte:N'
@@ -1852,6 +1853,8 @@ const aiSearchInput = document.getElementById('ai-search-input');
 const aiSimilarBtn = document.getElementById('ai-similar-btn');
 const aiBtn = document.getElementById('ai-btn');
 const searchBadge = document.getElementById('search-badge');
+const suggestActions = document.getElementById('suggest-actions');
+const aiSuggestBtn = document.getElementById('ai-suggest-btn');
 const tagsBtn         = document.getElementById('tags-btn');
 const tagsModal       = document.getElementById('tags-modal');
 const tagsList        = document.getElementById('tags-list');
@@ -3062,7 +3065,9 @@ let aiPollTimer = 0;
 
 function clearSearchState() {
   searchQuery = '';
+  suggestTag = '';
   searchBadge.classList.add('hidden');
+  suggestActions.classList.add('hidden');
 }
 
 async function aiFetchStatus() {
@@ -3076,9 +3081,11 @@ async function aiFetchStatus() {
   return aiInfo;
 }
 
-function showSearchResults(label, items) {
+function showSearchResults(label, items, reviewTag = '') {
   allImages = items;
   searchQuery = label;
+  suggestTag = reviewTag;
+  suggestActions.classList.toggle('hidden', !reviewTag);
   imageList = filterImages(allImages);
   markPhotoStatsDirty();
   setDefaultSelection();
@@ -3089,7 +3096,7 @@ function showSearchResults(label, items) {
   renderGrid();
 }
 
-async function aiRunSearch(url, label) {
+async function aiRunSearch(url, label, reviewTag = '') {
   setGridLoading(true, 'Searching...');
   try {
     const res = await fetch(url);
@@ -3098,7 +3105,7 @@ async function aiRunSearch(url, label) {
       throw new Error(res.status === 409 ? (text.match(/(?:Model|This photo|Stop)[^.]*/) || [text])[0] : res.statusText);
     }
     imageLoadRequestId += 1;          // supersede any folder load still in flight
-    showSearchResults(label, await res.json());
+    showSearchResults(label, await res.json(), reviewTag);
   } catch (e) {
     window.alert(`Search failed: ${e.message}`);
   } finally {
@@ -3137,6 +3144,84 @@ document.addEventListener('keydown', (event) => {
   aiSearchInput.focus();
   aiSearchInput.select();
 }, true);
+
+
+/* Tag suggestions */
+function aiReviewTag(tag) {
+  closeAiDialog();
+  tagFilter = '';                    // the tag filter would hide every candidate
+  tagFilterSelect.value = '';
+  aiRunSearch(`/api/ai_suggest?tag=${encodeURIComponent(tag)}&${aiScopeParams()}`, `Suggested for “${tag}”`, tag);
+}
+
+function dropFromSuggestions(paths) {
+  const gone = new Set(paths);
+  allImages = allImages.filter((item) => !gone.has(item.path));
+  refreshView();
+  searchBadge.textContent = `✕ ${searchQuery} (${allImages.length})`;
+  setDefaultSelection();
+  renderGrid();
+}
+
+async function suggestionAction(endpoint, body) {
+  const paths = getSelectedPaths();
+  if (!suggestTag || paths.length === 0) return;
+  const res = await fetch(`/api/${endpoint}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paths, tag: suggestTag, ...body }),
+  });
+  if (!res.ok) { window.alert(`Failed: ${res.statusText}`); return; }
+  dropFromSuggestions(paths);
+}
+
+document.getElementById('suggest-accept').addEventListener('click', () => suggestionAction('tag_apply', { mode: 'add' }));
+document.getElementById('suggest-reject').addEventListener('click', () => suggestionAction('ai_reject', {}));
+aiSuggestBtn.addEventListener('click', () => {
+  if (tagFilter && tagFilter !== NO_TAG_FILTER) aiReviewTag(tagFilter);
+  else openAiDialog();
+});
+
+async function aiAnalyzeTags() {
+  const list = document.getElementById('ai-tags-list');
+  const btn = document.getElementById('ai-tags-btn');
+  btn.disabled = true;
+  list.textContent = 'Analyzing…';
+  try {
+    const res = await fetch(`/api/ai_suggest_summary?${aiScopeParams()}`);
+    if (!res.ok) throw new Error(res.statusText);
+    const rows = await res.json();
+    list.textContent = '';
+    if (rows.length === 0) list.textContent = 'No tags yet.';
+    for (const row of rows) {
+      const el = document.createElement('div');
+      el.className = 'ai-tag-row';
+      const swatch = document.createElement('span');
+      swatch.className = 'swatch';
+      const def = tagDefs.find((t) => t.name === row.tag);
+      swatch.style.background = def ? def.color : '#888';
+      const name = document.createElement('span');
+      name.className = 'name';
+      name.textContent = row.tag;
+      const count = document.createElement('span');
+      count.className = 'count';
+      count.textContent = row.candidates === null
+        ? `${row.photos} photos – needs at least 3 indexed`
+        : `${row.photos} photos – ${row.candidates} suggestions`;
+      const review = document.createElement('button');
+      review.type = 'button';
+      review.textContent = 'Review';
+      review.disabled = !row.candidates;
+      review.addEventListener('click', () => aiReviewTag(row.tag));
+      el.append(swatch, name, count, review);
+      list.appendChild(el);
+    }
+  } catch (e) {
+    list.textContent = `Failed: ${e.message}`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+document.getElementById('ai-tags-btn').addEventListener('click', aiAnalyzeTags);
 
 /* AI dialog */
 const aiModelSelect = document.getElementById('ai-model');
@@ -3217,7 +3302,7 @@ aiStopBtn.addEventListener('click', () => aiPost('ai_stop'));
 (async function initAI() {
   const info = await aiFetchStatus();
   if (!info || !info.available) return;
-  [aiSearchForm, aiSimilarBtn, aiBtn].forEach((el) => el.classList.remove('hidden'));
+  [aiSearchForm, aiSimilarBtn, aiSuggestBtn, aiBtn].forEach((el) => el.classList.remove('hidden'));
   if (['downloading', 'loading', 'indexing'].includes(info.state)) openAiDialog();
 })();
 

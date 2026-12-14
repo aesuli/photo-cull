@@ -1,4 +1,5 @@
 """AI edition tests with a fake embedding engine (no model download). Skipped without numpy/onnxruntime."""
+import sqlite3
 import sys
 import tempfile
 import time
@@ -129,6 +130,86 @@ class AITests(unittest.TestCase):
             engine.std = np.array(spec["std"], dtype="float32").reshape(1, 1, 3)
             arr = photo_cull_ai.ClipEngine.preprocess(engine, Image.new("RGB", (300, 200), (10, 20, 30)))
             self.assertEqual(arr.shape, (3, spec["size"], spec["size"]), model_id)
+
+
+@unittest.skipIf(photo_cull_ai is None, "AI dependencies not installed")
+class SuggestionTests(unittest.TestCase):
+    """Tag suggestions: 8 reddish and 40 bluish photos, three of the red ones tagged."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        base = Path(self._tmp.name)
+        self.photos = base / "photos"
+        self.photos.mkdir()
+        rng = np.random.default_rng(1)
+        for i in range(8):
+            Image.new("RGB", (32, 32), (int(200 + rng.integers(0, 55)), int(rng.integers(0, 60)), int(rng.integers(0, 60)))).save(self.photos / f"red{i}.jpg")
+        for i in range(40):
+            Image.new("RGB", (32, 32), (int(rng.integers(0, 60)), int(rng.integers(0, 60)), int(200 + rng.integers(0, 55)))).save(self.photos / f"blue{i}.jpg")
+        self.app = photo_cull.PhotoCullingApp(self.photos, base / "data")
+        self.ai = self.app.ai
+        fake = FakeEngine()
+        self.ai._ensure_engine = lambda: fake
+        self.ai.engine = fake
+        self.ai.start_indexing(self.photos)
+        self.ai.thread.join(30)
+        self.app._save_tag("warm", "#ff0000")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _tag(self, *names):
+        self.app._apply_tag(list(names), "warm", True)
+
+    def test_needs_enough_examples(self):
+        self._tag("red0.jpg", "red1.jpg")
+        with self.assertRaises(ValueError):
+            self.ai.suggest_tag("warm", None, 5)
+
+    def test_suggests_the_similar_untagged_photos_first(self):
+        self._tag("red0.jpg", "red1.jpg", "red2.jpg")
+        ranked = self.ai.suggest_tag("warm", None, 5)
+        self.assertEqual({k for k, _ in ranked}, {f"red{i}.jpg" for i in range(3, 8)})
+        self.assertTrue(all(p > 0.5 for _k, p in ranked))
+        everything = self.ai.suggest_tag("warm", None, 100)
+        self.assertEqual(len(everything), 45)                       # tagged photos are not candidates
+        self.assertTrue(all(p < 0.5 for k, p in everything if k.startswith("blue")))
+
+    def test_rejection_removes_candidate_until_tag_is_applied(self):
+        self._tag("red0.jpg", "red1.jpg", "red2.jpg")
+        self.ai.reject_tag(["red3.jpg"], "warm")
+        self.assertNotIn("red3.jpg", [k for k, _ in self.ai.suggest_tag("warm", None, 100)])
+        self.app._apply_tag(["red3.jpg"], "warm", True)             # accepting clears the rejection
+        with sqlite3.connect(self.app.db_path) as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM tag_rejections").fetchone()[0], 0)
+
+    def test_scope_and_summary(self):
+        self._tag("red0.jpg", "red1.jpg", "red2.jpg")
+        scoped = self.ai.suggest_tag("warm", {"red3.jpg", "blue0.jpg"}, 10)
+        self.assertEqual([k for k, _ in scoped][0], "red3.jpg")
+        self.assertEqual(len(scoped), 2)
+        self.app._save_tag("empty", "#00ff00")
+        summary = {e["tag"]: e for e in self.ai.suggest_summary(None)}
+        self.assertEqual(summary["warm"]["photos"], 3)
+        self.assertEqual(summary["warm"]["candidates"], 5)
+        self.assertIsNone(summary["empty"]["candidates"])
+
+    def test_api_endpoints(self):
+        import cherrypy
+        self._tag("red0.jpg", "red1.jpg", "red2.jpg")
+        items = self.app.api.ai_suggest(tag="warm", dir="", recursive="1", limit="3")
+        self.assertEqual(len(items), 3)
+        self.assertTrue(all(i["name"].startswith("red") and "score" in i for i in items))
+        with self.assertRaises(cherrypy.HTTPError):
+            self.app.api.ai_suggest(tag="nope")
+        summary = self.app.api.ai_suggest_summary(dir="", recursive="1")
+        self.assertEqual({e["tag"] for e in summary}, {"warm"})
+
+    def test_deleting_a_tag_forgets_its_rejections(self):
+        self.ai.reject_tag(["red3.jpg"], "warm")
+        self.app._delete_tag("warm")
+        with sqlite3.connect(self.app.db_path) as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM tag_rejections").fetchone()[0], 0)
 
 
 class LiteTests(unittest.TestCase):

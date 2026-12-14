@@ -4,6 +4,7 @@ AI features for Photo Cull (only shipped in the "AI" edition).
 * Multilingual free-text image search (CLIP-style dual encoder, ONNX Runtime, no PyTorch).
 * A persistent embedding index (SQLite), built in the background, GPU-accelerated when possible.
 * Image-to-image similarity on the same embeddings.
+* Tag suggestions: a per-tag classifier trained on the embeddings of the photos already tagged.
 
 The module is optional: photo_cull.py imports it inside try/except, so the lighter edition simply
 does not contain it. Heavy dependencies (onnxruntime, numpy, tokenizers) are imported lazily.
@@ -255,6 +256,52 @@ def load_image_for_embedding(path: str, target: int) -> Image.Image:
             img = img.convert("RGB")
         img.thumbnail((target * 2, target * 2), Image.BILINEAR)
         return img.copy()
+
+
+# ── Tag suggestion classifier ────────────────────────────────────────────────────────────────────
+
+def fit_logreg(pos, unlabeled, rejected, l2: float = 0.05, iters: int = 250):
+    """Weighted, L2-regularised logistic regression (Adam). Returns a scoring function.
+
+    `pos` are photos with the tag, `unlabeled` photos without it (most are true negatives, but some
+    just were not tagged yet, so they are down-weighted) and `rejected` photos the user explicitly
+    refused for this tag (hard negatives, weighted like positives).
+    """
+    np = _np()
+    X = np.vstack([a for a in (pos, unlabeled, rejected) if len(a)]).astype("float32")
+    y = np.concatenate([np.ones(len(pos)), np.zeros(len(unlabeled) + len(rejected))]).astype("float32")
+    w = np.concatenate([
+        np.full(len(pos), 1.0 / len(pos)),
+        np.full(len(unlabeled), 0.7 / max(len(unlabeled), 1)),
+        np.full(len(rejected), 1.0 / len(pos)),
+    ]).astype("float32")
+    w /= w.sum()
+    mu = X.mean(axis=0)
+    sd = X.std(axis=0)
+    sd = np.where(sd < 1e-6, 1.0, sd)
+    Z = (X - mu) / sd
+    wt = np.zeros(Z.shape[1], dtype="float32")
+    bias = np.float32(0.0)
+    m_w, v_w = np.zeros_like(wt), np.zeros_like(wt)
+    m_b = v_b = 0.0
+    lr, b1, b2 = 0.05, 0.9, 0.999
+    for step in range(1, iters + 1):
+        p = 1.0 / (1.0 + np.exp(-np.clip(Z @ wt + bias, -30, 30)))
+        err = (p - y) * w
+        g_w = Z.T @ err + l2 * wt / len(wt)
+        g_b = float(err.sum())
+        m_w = b1 * m_w + (1 - b1) * g_w
+        v_w = b2 * v_w + (1 - b2) * g_w * g_w
+        m_b = b1 * m_b + (1 - b1) * g_b
+        v_b = b2 * v_b + (1 - b2) * g_b * g_b
+        c1, c2 = 1 - b1 ** step, 1 - b2 ** step
+        wt = wt - lr * (m_w / c1) / (np.sqrt(v_w / c2) + 1e-8)
+        bias = np.float32(bias - lr * (m_b / c1) / (np.sqrt(v_b / c2) + 1e-8))
+
+    def score(vectors):
+        zz = (np.asarray(vectors, dtype="float32") - mu) / sd
+        return 1.0 / (1.0 + np.exp(-np.clip(zz @ wt + bias, -30, 30)))
+    return score
 
 
 # ── Service: index, search, status ───────────────────────────────────────────────────────────────
@@ -526,6 +573,83 @@ class AIService:
             raise ValueError("This photo is not indexed yet")
         vec = matrix[index[key]].astype("float32")
         return self._rank(vec / max(float(np.linalg.norm(vec)), 1e-12), allowed, limit, exclude=key)
+
+    # -- tag suggestions --
+
+    SUGGEST_MIN_POSITIVES = 3
+    SUGGEST_NEG_SAMPLE = 4000        # unlabeled photos used to train each model
+    SUGGEST_THRESHOLD = 0.5
+
+    def _tag_scores(self, tag: str, allowed: set | None):
+        """Probability that each candidate photo belongs to `tag`: [(path, p)], best first.
+
+        Candidates are indexed photos in `allowed` that neither have the tag nor were rejected for
+        it. The unlabeled photos are split in two folds and scored by the model trained on the other
+        fold, so a photo is never scored by a model that was told it is a negative.
+        """
+        np = _np()
+        model, paths, matrix, index = self._load_matrix(self.current_model())
+        with sqlite3.connect(self.app.db_path) as con:
+            tagged = [r[0] for r in con.execute("SELECT path FROM image_tags WHERE tag = ?", (tag,))]
+            rejected = [r[0] for r in con.execute("SELECT path FROM tag_rejections WHERE tag = ?", (tag,))]
+        pos = np.array(sorted({index[p] for p in tagged if p in index}), dtype=int)
+        if len(pos) < self.SUGGEST_MIN_POSITIVES:
+            raise ValueError(
+                f"Tag '{tag}' needs at least {self.SUGGEST_MIN_POSITIVES} indexed photos "
+                f"(it has {len(pos)})"
+            )
+        known = np.zeros(len(paths), dtype=bool)
+        known[pos] = True
+        rej = np.array(sorted({index[p] for p in rejected if p in index} - set(pos.tolist())), dtype=int)
+        known[rej] = True
+        unlabeled = np.flatnonzero(~known)
+        if len(unlabeled) == 0:
+            return []
+        rng = np.random.default_rng(0)
+        order = rng.permutation(unlabeled)
+        f32 = lambda idx: matrix[idx].astype("float32")      # noqa: E731
+        if len(unlabeled) < 20:
+            folds = [(order, order)]
+        else:
+            folds = [(order[0::2], order[1::2]), (order[1::2], order[0::2])]
+        scores = np.full(len(paths), -1.0, dtype="float32")
+        for train_idx, score_idx in folds:
+            fn = fit_logreg(f32(pos), f32(train_idx[: self.SUGGEST_NEG_SAMPLE]), f32(rej) if len(rej) else f32(pos)[:0])
+            for start in range(0, len(score_idx), 20000):
+                chunk = score_idx[start:start + 20000]
+                scores[chunk] = fn(f32(chunk))
+        out = []
+        for i in np.argsort(-scores):
+            if scores[i] < 0:
+                break
+            if allowed is None or paths[i] in allowed:
+                out.append((paths[i], float(scores[i])))
+        return out
+
+    def suggest_tag(self, tag: str, allowed: set | None, limit: int):
+        return self._tag_scores(tag, allowed)[:limit]
+
+    def suggest_summary(self, allowed: set | None):
+        """For every tag: how many photos it has and how many likely candidates are in scope."""
+        with sqlite3.connect(self.app.db_path) as con:
+            tags = [r[0] for r in con.execute("SELECT name FROM tags ORDER BY position, name")]
+            counts = dict(con.execute("SELECT tag, COUNT(*) FROM image_tags GROUP BY tag"))
+        result = []
+        for tag in tags:
+            entry = {"tag": tag, "photos": counts.get(tag, 0), "candidates": None}
+            try:
+                ranked = self._tag_scores(tag, allowed)
+                entry["candidates"] = sum(1 for _p, s in ranked if s >= self.SUGGEST_THRESHOLD)
+            except ValueError:
+                pass            # too few examples
+            result.append(entry)
+        return result
+
+    def reject_tag(self, keys: list, tag: str):
+        with sqlite3.connect(self.app.db_path) as con:
+            con.executemany(
+                "INSERT OR IGNORE INTO tag_rejections (path, tag) VALUES (?, ?)", [(k, tag) for k in keys]
+            )
 
     def _ensure_engine_for_query(self):
         with self.lock:

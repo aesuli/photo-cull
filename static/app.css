@@ -1143,7 +1143,9 @@ input[type="color"] {
 
 /* ── AI search ──────────────────────────────────────────────── */
 #ai-search-form { display: inline-flex; gap: 4px; }
-#ai-search-form.hidden, #ai-similar-btn.hidden, #search-badge.hidden, #ai-btn.hidden { display: none; }
+#ai-search-form.hidden, #ai-similar-btn.hidden, #search-badge.hidden, #ai-btn.hidden,
+#ai-suggest-btn.hidden, #suggest-actions.hidden { display: none; }
+#suggest-actions { display: inline-flex; gap: 4px; }
 #ai-search-input {
   width: 15rem;
   background: var(--bg-control);
@@ -1152,7 +1154,7 @@ input[type="color"] {
   border-radius: 4px;
   padding: 3px 8px;
 }
-#ai-search-btn, #ai-similar-btn, #ai-btn, #search-badge, .ai-actions button {
+#ai-search-btn, #ai-similar-btn, #ai-btn, #ai-suggest-btn, #suggest-actions button, #search-badge, .ai-actions button, .ai-tag-row button {
   padding: 4px 10px;
   background: var(--bg-control);
   border: 1px solid var(--border-control);
@@ -1178,3 +1180,9 @@ input[type="color"] {
 #ai-progress-wrap { height: 8px; border-radius: 4px; background: var(--border-control); overflow: hidden; margin: 8px 0; }
 #ai-progress-wrap.hidden { display: none; }
 #ai-progress-bar { height: 100%; width: 0; background: #58a6ff; transition: width 0.3s; }
+#ai-tags-title { margin: 14px 0 4px; font-size: 1rem; }
+.ai-tag-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+.ai-tag-row .swatch { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+.ai-tag-row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ai-tag-row .count { opacity: 0.75; font-size: 0.85rem; }
+.ai-tag-row button:disabled { opacity: 0.4; cursor: default; }

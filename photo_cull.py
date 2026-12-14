@@ -458,6 +458,58 @@ class ApiHandler:
         return self._app._items_for_ranked(ranked)
 
     @cherrypy.expose
+    @cherrypy.tools.json_out()
+    def ai_suggest(self, tag="", dir="", recursive="", limit="300"):
+        """Photos likely to deserve `tag`, learned from the photos that already have it."""
+        ai = self._ai()
+        tag = str(tag).strip()
+        if not self._app._tag_exists(tag):
+            raise cherrypy.HTTPError(404, "Unknown tag")
+        try:
+            limit = max(1, min(2000, int(limit)))
+        except ValueError:
+            limit = 300
+        allowed = self._scope_keys(dir, str(recursive).lower() in {"1", "true", "yes", "on"})
+        try:
+            ranked = ai.suggest_tag(tag, allowed, limit)
+        except ValueError as exc:
+            raise cherrypy.HTTPError(409, str(exc))
+        return self._app._items_for_ranked(ranked)
+
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
+    def ai_suggest_summary(self, dir="", recursive=""):
+        """Per tag: number of tagged photos and of likely candidates in scope (null: too few examples)."""
+        ai = self._ai()
+        allowed = self._scope_keys(dir, str(recursive).lower() in {"1", "true", "yes", "on"})
+        try:
+            return ai.suggest_summary(allowed)
+        except ValueError as exc:
+            raise cherrypy.HTTPError(409, str(exc))
+
+    @cherrypy.expose
+    @cherrypy.tools.json_in()
+    @cherrypy.tools.json_out()
+    def ai_reject(self):
+        """Refuse photos as suggestions for a tag. Payload: {paths, tag}."""
+        ai = self._ai()
+        payload = cherrypy.request.json or {}
+        tag = str(payload.get("tag", "")).strip()
+        paths = payload.get("paths", [])
+        if not self._app._tag_exists(tag) or not isinstance(paths, list):
+            raise cherrypy.HTTPError(400, "Bad request")
+        keys = []
+        for rel_path in paths:
+            try:
+                abs_path = safe_join(self._app.base_dir, str(rel_path))
+            except ValueError:
+                continue
+            if abs_path.is_file():
+                keys.append(self._app._rating_key(abs_path))
+        ai.reject_tag(keys, tag)
+        return {"ok": True, "rejected": len(keys)}
+
+    @cherrypy.expose
     @cherrypy.tools.json_in()
     def download(self):
         """Download selected images as a file (single) or ZIP (multiple)."""
@@ -591,6 +643,11 @@ class PhotoCullingApp:
                 "(path TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (path, tag))"
             )
             con.execute("CREATE INDEX IF NOT EXISTS idx_image_tags_tag ON image_tags (tag)")
+            # Photos the user refused as suggestions for a tag (used by the AI edition).
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS tag_rejections "
+                "(path TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (path, tag))"
+            )
             con.execute(
                 "CREATE TABLE IF NOT EXISTS settings "
                 "(key TEXT PRIMARY KEY, value TEXT NOT NULL)"
@@ -647,6 +704,7 @@ class PhotoCullingApp:
                 )
                 if cur.rowcount:
                     con.execute("UPDATE image_tags SET tag = ? WHERE tag = ?", (name, old_name))
+                    con.execute("UPDATE tag_rejections SET tag = ? WHERE tag = ?", (name, old_name))
                     return
             exists = con.execute("SELECT 1 FROM tags WHERE name = ?", (name,)).fetchone()
             if exists:
@@ -660,6 +718,7 @@ class PhotoCullingApp:
     def _delete_tag(self, name: str):
         with sqlite3.connect(self.db_path) as con:
             con.execute("DELETE FROM image_tags WHERE tag = ?", (name,))
+            con.execute("DELETE FROM tag_rejections WHERE tag = ?", (name,))
             con.execute("DELETE FROM tags WHERE name = ?", (name,))
 
     def _apply_tag(self, keys: list[str], tag: str, add: bool):
@@ -668,6 +727,9 @@ class PhotoCullingApp:
                 con.executemany(
                     "INSERT OR IGNORE INTO image_tags (path, tag) VALUES (?, ?)",
                     [(k, tag) for k in keys],
+                )
+                con.executemany(
+                    "DELETE FROM tag_rejections WHERE path = ? AND tag = ?", [(k, tag) for k in keys]
                 )
             else:
                 con.executemany(
@@ -1136,6 +1198,11 @@ class PhotoCullingApp:
             <button type="submit" id="ai-search-btn" title="Search the current folder scope">Search</button>
         </form>
         <button id="ai-similar-btn" class="hidden" title="Find photos similar to the active photo">Similar</button>
+        <button id="ai-suggest-btn" class="hidden" title="Suggest photos for the tag selected in the tag filter (all tags: AI dialog)">Suggest</button>
+        <span id="suggest-actions" class="hidden">
+            <button id="suggest-accept" type="button" title="Add the tag to the selected photos">Accept selected</button>
+            <button id="suggest-reject" type="button" title="Do not suggest the selected photos for this tag again">Reject selected</button>
+        </span>
         <button id="search-badge" class="hidden" title="Leave the search results and go back to the folder"></button>
         <button id="ai-btn" class="hidden" title="AI index and settings">AI</button>
         <button id="download-btn" title="Download selected images (Z)">Download</button>
@@ -1222,6 +1289,10 @@ class PhotoCullingApp:
                     <button id="ai-index-btn" type="button"></button>
                     <button id="ai-stop-btn" type="button" class="hidden">Stop</button>
                 </div>
+                <h3 id="ai-tags-title">Tag suggestions</h3>
+                <p class="dialog-hint">Learns from the photos already given each tag (at least 3 indexed ones) and finds more in the current folder scope. Rejected photos are not proposed again.</p>
+                <div class="ai-actions"><button id="ai-tags-btn" type="button">Analyze all tags</button></div>
+                <div id="ai-tags-list"></div>
                 <p class="dialog-hint">Indexing is incremental and can be stopped and resumed: only new or changed photos are processed. Search covers indexed photos in the current folder scope (see "Scope"), or the whole library when the root folder is open with subfolders included. Press / to jump to the search box.</p>
                 <p id="ai-error" class="dialog-error"></p>
             </div>
