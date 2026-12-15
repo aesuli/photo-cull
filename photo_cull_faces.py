@@ -531,11 +531,38 @@ class FaceService:
             self.rematch(con)
         return pid
 
+    def _detect_missing(self, paths: list):
+        """Run face detection now on the photos that were never scanned (or changed since)."""
+        base = Path(self.app.base_dir).resolve()
+        with self.db() as con:
+            done = dict(con.execute("SELECT path, mtime FROM faces_done"))
+        todo = []
+        for path in paths:
+            key = path.replace("/", os.sep)
+            try:
+                abs_path = (base / key).resolve()
+                abs_path.relative_to(base)
+                mtime = os.stat(abs_path).st_mtime
+            except (OSError, ValueError):
+                continue
+            if done.get(key, done.get(path)) != mtime:
+                todo.append((str(abs_path), key, mtime))
+        if not todo:
+            return
+        self._ensure_models()
+        results = [self._detect(item) for item in todo]
+        with self.db() as con:
+            for item, faces in results:
+                if faces is not None:
+                    self._store(con, item[1], item[2], faces)
+
     def assign_photos(self, paths: list, person_id=None, name: str = "") -> dict:
         """Say that each of these photos shows one person. In every photo the face that most
         resembles the person's confirmed faces (or the largest one, for a new profile) is confirmed
         as that person; faces already confirmed as somebody else are left alone."""
         import numpy as np
+        paths = list(dict.fromkeys(str(p) for p in paths))
+        self._detect_missing(paths)
         with self.db() as con:
             pid = self._person_id(con, person_id, name)
             pname = con.execute("SELECT name FROM people WHERE id = ?", (pid,)).fetchone()[0]
