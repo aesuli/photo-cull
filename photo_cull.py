@@ -1682,6 +1682,77 @@ def create_app(base_dir: Path, data_dir: Path) -> cherrypy.Application:
     return app
 
 
+_LOADING_HTML = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo Cull is loading…</title>
+<style>
+  html,body{height:100%;margin:0}
+  body{display:flex;flex-direction:column;align-items:center;justify-content:center;
+       gap:18px;background:#111;color:#ddd;font:16px system-ui,sans-serif}
+  .spin{width:42px;height:42px;border:4px solid #333;border-top-color:#8ab4f8;
+        border-radius:50%;animation:s 1s linear infinite}
+  @keyframes s{to{transform:rotate(360deg)}}
+  small{color:#888}
+</style></head>
+<body>
+  <div class="spin"></div>
+  <div>Photo Cull is loading…</div>
+  <small>This page will switch to the app as soon as it is ready.</small>
+<script>
+(function poll() {
+  fetch(location.pathname + "?_=" + Date.now(), {cache: "no-store"})
+    .then(function (r) {
+      if (r.ok && !r.headers.get("X-Photo-Cull-Loading")) location.reload();
+      else setTimeout(poll, 700);
+    })
+    .catch(function () { setTimeout(poll, 700); });
+})();
+</script>
+</body></html>
+"""
+
+
+class LoadingApp:
+    """Placeholder served while the real app is still initialising."""
+
+    @cherrypy.expose
+    def default(self, *args, **kwargs):
+        cherrypy.response.headers["X-Photo-Cull-Loading"] = "1"
+        cherrypy.response.headers["Cache-Control"] = "no-store"
+        if args:
+            cherrypy.response.status = 503
+            cherrypy.response.headers["Retry-After"] = "1"
+            return b"Photo Cull is loading"
+        cherrypy.response.headers["Content-Type"] = "text/html; charset=utf-8"
+        return _LOADING_HTML.encode("utf-8")
+
+    @cherrypy.expose
+    def index(self, *args, **kwargs):
+        return self.default(**kwargs)
+
+
+def serve_with_loading_page(factory, conf) -> None:
+    """
+    Start the HTTP server immediately with a "loading" page, build the real app
+    via factory() (which may be slow, e.g. loading AI models), then swap it in.
+    Blocks until the engine stops.
+    """
+    cherrypy.tree.mount(LoadingApp(), "/", conf)
+    if hasattr(cherrypy.engine, "signal_handler"):
+        cherrypy.engine.signal_handler.subscribe()
+    if hasattr(cherrypy.engine, "console_control_handler"):
+        cherrypy.engine.console_control_handler.subscribe()
+    cherrypy.engine.start()
+    try:
+        app = factory()
+    except BaseException:
+        cherrypy.engine.exit()
+        raise
+    cherrypy.tree.mount(app, "/", conf)
+    cherrypy.engine.block()
+
+
 if __name__ == "__main__":
     import argparse
 
@@ -1746,4 +1817,4 @@ if __name__ == "__main__":
         f"Serving photos from {base_dir} with data in {data_dir} "
         f"on http://{args.host}:{args.port} ..."
     )
-    cherrypy.quickstart(create_app(base_dir, data_dir), config=conf)
+    serve_with_loading_page(lambda: create_app(base_dir, data_dir), conf)

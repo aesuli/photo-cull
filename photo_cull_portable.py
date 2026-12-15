@@ -18,7 +18,7 @@ from pathlib import Path
 
 import cherrypy
 
-from photo_cull import create_app
+from photo_cull import create_app, serve_with_loading_page
 
 
 def _resource_root() -> Path:
@@ -359,7 +359,9 @@ def main() -> int:
     # Start CherryPy in a background thread so the main thread can run Tk.
     cherrypy.config.update({"engine.autoreload.on": False})
     server_thread = threading.Thread(
-        target=lambda: cherrypy.quickstart(create_app(selected_dir, data_dir), config=conf),
+        target=lambda: serve_with_loading_page(
+            lambda: create_app(selected_dir, data_dir), conf
+        ),
         daemon=True,
     )
     server_thread.start()
