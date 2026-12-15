@@ -76,7 +76,7 @@ if (status.faces) {
       if(u.includes('/api/face_crop')) return Promise.resolve(new Response('',{status:404}));
       return window.__realFetch(u,o); }; 0`);
   // Name the person in the selected photos from the grid.
-  check('Name person button visible', await ev(`!document.getElementById('assign-person-btn').classList.contains('hidden')`));
+  check('Identify faces button visible', await ev(`!document.getElementById('assign-person-btn').classList.contains('hidden')`));
   await ev(`window.__assign=[]; const rf=window.fetch; window.fetch=(u,o)=>{ if(String(u).includes('faces_edit')){ window.__assign.push(o.body); return Promise.resolve(new Response(JSON.stringify({ok:true,name:'Zed',paths:[allImages[0].path],noFaces:0,already:0}),{status:200,headers:{'Content-Type':'application/json'}})); } if(String(u).includes('faces_people')) return Promise.resolve(new Response(JSON.stringify([{id:5,name:'Zed',faces:1,photos:1,toCheck:0,sample:1}]),{status:200,headers:{'Content-Type':'application/json'}})); return rf(u,o); }; 0`);
   await ev(`selectOnly(0); activeIndex=0; document.getElementById('assign-person-btn').click(); document.getElementById('assign-name').value='Zed'; document.getElementById('assign-form').dispatchEvent(new Event('submit',{cancelable:true}))`);
   check('assigning selected photos sends their paths and the name', await waitFor(`window.__assign.length===1`) && (await ev(`window.__assign[0]`)).includes('assign_photos') && (await ev(`window.__assign[0]`)).includes('"name":"Zed"'));
@@ -92,7 +92,12 @@ if (status.faces) {
   await ev(`const f=document.querySelectorAll('#person-faces .face'); f[1].click(); f[3].dispatchEvent(new MouseEvent('click',{bubbles:true,shiftKey:true}))`);
   check('shift+click selects a range of faces', await ev(`document.querySelectorAll('#person-faces .face.selected').length===3`));
   await ev(`document.getElementById('person-reject').click()`);
-  check('"not this person" sends the selected face', await waitFor(`window.__faceCalls.length===2`) && (await ev(`window.__faceCalls[1]`)).includes('"unassign"') && (await ev(`window.__faceCalls[1]`)).includes('[12,13,14]'));
+  check('"not this person" asks who it is instead', await ev(`!document.getElementById('reassign-modal').classList.contains('hidden')`));
+  await ev(`document.getElementById('reassign-name').value='Carol'; document.getElementById('reassign-form').dispatchEvent(new Event('submit',{cancelable:true}))`);
+  check('naming the right person unassigns, then assigns the same faces', await waitFor(`window.__faceCalls.length===3`) && (await ev(`window.__faceCalls[1]`)).includes('"unassign"') && (await ev(`window.__faceCalls[1]`)).includes('[12,13,14]') && (await ev(`window.__faceCalls[2]`)).includes('"faceIds":[12,13,14]') && (await ev(`window.__faceCalls[2]`)).includes('"name":"Carol"'));
+  check('reassign dialog closes', await waitFor(`document.getElementById('reassign-modal').classList.contains('hidden')`));
+  await ev(`{ const g=document.querySelectorAll('#person-faces .face'); if(g[0]) g[0].click(); } document.getElementById('person-reject').click(); document.getElementById('reassign-skip').click()`);
+  check('Skip only unassigns', await waitFor(`window.__faceCalls.length===4`) && (await ev(`window.__faceCalls[3]`)).includes('"unassign"'));
   await ev(`document.getElementById('people-close').click(); window.fetch=window.__realFetch; 0`);
   check('people dialog closes', await ev(`document.getElementById('people-modal').classList.contains('hidden')`));
 }

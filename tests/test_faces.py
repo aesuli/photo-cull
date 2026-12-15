@@ -138,6 +138,34 @@ class FaceTests(unittest.TestCase):
         blue = [p for p in all_paths if p.startswith("blue")][:1]
         self.assertTrue(self.faces.assign_photos(blue, name="Bob")["paths"])
 
+    def test_faces_in_photo_lists_each_face_with_its_person(self):
+        self._index()
+        rel = sorted(p.name for p in self.photos.glob("*.jpg"))[0]
+        faces = self.faces.faces_in_photo(rel)["faces"]
+        self.assertEqual(len(faces), 1)
+        self.assertIsNone(faces[0]["person"])
+        self.faces.assign(face_ids=[faces[0]["id"]], name="Zoe")
+        again = self.faces.faces_in_photo(rel)["faces"]
+        self.assertEqual((again[0]["person"], again[0]["confirmed"]), ("Zoe", True))
+        self.faces.unassign([faces[0]["id"]])
+        self.assertIsNone(self.faces.faces_in_photo(rel)["faces"][0]["person"])
+
+    def test_person_without_a_visible_face(self):
+        self._index()
+        rel = sorted(p.name for p in self.photos.glob("*.jpg"))[0]
+        out = self.faces.mark_photos([rel], name="Zoe")
+        self.assertEqual(out["name"], "Zoe")
+        self.assertIn("Zoe", self.faces.people_by_path().get(rel, self.faces.people_by_path().get(rel.replace("/", "\\"), [])))
+        self.assertEqual([m["person"] for m in self.faces.faces_in_photo(rel)["marked"]], ["Zoe"])
+        self.assertEqual(self.faces.people()[0]["photos"], 1)
+        self.faces.mark_photos([rel], person_id=out["personId"])       # idempotent
+        self.assertEqual(len(self.faces.faces_in_photo(rel)["marked"]), 1)
+        self.faces.unmark_photos([rel], out["personId"])
+        self.assertEqual(self.faces.faces_in_photo(rel)["marked"], [])
+        self.faces.mark_photos([rel], person_id=out["personId"])
+        self.faces.delete(out["personId"])
+        self.assertEqual(self.faces.people_by_path().get(rel, []), [])
+
     def test_not_this_person_is_remembered(self):
         self._index()
         red_group = next(g for g in self.faces.groups() if "red" in self._path_of(g["faces"][0]))

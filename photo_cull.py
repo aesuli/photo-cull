@@ -586,6 +586,19 @@ class ApiHandler:
         return self._faces().faces_of(pid, max(0, self._int(offset, 0)), max(1, min(500, self._int(limit, 120))))
 
     @cherrypy.expose
+    @cherrypy.tools.json_out()
+    def faces_in_photo(self, path=""):
+        """The faces found in one photo, with the person each one was given (if any)."""
+        try:
+            safe_join(self._app.base_dir, path)
+        except ValueError:
+            raise cherrypy.HTTPError(400, "Bad request")
+        try:
+            return self._faces().faces_in_photo(path)
+        except RuntimeError as exc:
+            raise cherrypy.HTTPError(409, str(exc))
+
+    @cherrypy.expose
     def face_crop(self, id=""):
         """Square JPEG thumbnail of one detected face."""
         fid = self._int(id)
@@ -600,7 +613,8 @@ class ApiHandler:
     @cherrypy.tools.json_out()
     def faces_edit(self):
         """Edit profiles. Payload {action, ...}: assign {faceIds|cluster, personId|name},
-        assign_photos {paths, personId|name}, unassign {faceIds},
+        assign_photos {paths, personId|name}, mark_photos {paths, personId|name} (person present without a
+        visible face), unmark_photos {paths, personId}, unassign {faceIds},
         confirm {faceIds}, rename {personId, name}, delete {personId}, merge {source, target}."""
         faces = self._faces()
         p = cherrypy.request.json or {}
@@ -610,6 +624,12 @@ class ApiHandler:
             if action == "assign_photos":
                 paths = [str(v) for v in p.get("paths", []) or [] if isinstance(v, str)]
                 return {"ok": True, **faces.assign_photos(paths, self._int(p.get("personId")), str(p.get("name", "")))}
+            if action in ("mark_photos", "unmark_photos"):
+                paths = [str(v) for v in p.get("paths", []) or [] if isinstance(v, str)]
+                if action == "mark_photos":
+                    return {"ok": True, **faces.mark_photos(paths, self._int(p.get("personId")), str(p.get("name", "")))}
+                faces.unmark_photos(paths, self._int(p.get("personId"), -1))
+                return {"ok": True}
             if action == "assign":
                 pid = faces.assign(ids, self._int(p.get("cluster")), self._int(p.get("personId")), str(p.get("name", "")))
                 return {"ok": True, "personId": pid}
@@ -1308,11 +1328,14 @@ class PhotoCullingApp:
             <span id="stats-total">Total: 0</span>
             <div id="stats-bar-wrap"><div id="stats-bar"></div></div>
         </span>
-    <label for="cols-input">Columns:</label>
-    <input type="number" id="cols-input" min="1" max="20" value="4">
+    <div class="hgroup" role="group" aria-label="Display">
+        <label for="cols-input">Columns:</label>
+        <input type="number" id="cols-input" min="1" max="20" value="4">
         <button id="fit-toggle" title="Toggle fill / fit image mode">View: Fill</button>
         <button id="info-toggle" title="Toggle image info overlay">Info: Off</button>
         <button id="rating-toggle" title="Toggle image ratings overlay">Ratings: Off</button>
+    </div>
+    <div class="hgroup" role="group" aria-label="Order and grouping">
         <button id="directory-scope-toggle" title="Include subdirectories (A)">Scope: Current folder</button>
         <button id="sort-toggle" title="Cycle sort mode">Sort: Name</button>
         <button id="sort2-toggle" title="Cycle secondary sort mode">Then: Name</button>
@@ -1330,32 +1353,48 @@ class PhotoCullingApp:
             Name Prefix:
             <input type="number" id="group-name-prefix" min="1" max="20" value="1">
         </label>
+    </div>
+    <div class="hgroup" role="group" aria-label="Filters">
         <select id="rating-filter" title="Filter images by rating"></select>
         <select id="tag-filter" title="Filter images by tag"></select>
         <select id="person-filter" class="hidden" title="Filter images by recognised person"></select>
         <button id="changes-badge" class="hidden" title="Photos or folders were added, removed or changed outside the app. Click to reload."></button>
         <button id="stale-badge" class="hidden" title="Filters or sorting no longer match the edited images. Click to refresh the view."></button>
-        <button id="tags-btn" title="Manage tags">Tags</button>
-        <span id="results-bar">
-            <button id="search-badge" class="hidden" title="Leave the search results and go back to the folder"></button>
-            <span id="suggest-actions" class="hidden">
-                <button id="suggest-accept" type="button" title="Add the tag to the selected photos">Tag selected</button>
-                <button id="suggest-reject" type="button" title="Remove the selected photos from these suggestions; they will not be suggested for this tag again">Not this tag</button>
-            </span>
-        </span>
+    </div>
+    <div class="hgroup" role="group" aria-label="Search">
         <form id="ai-search-form" class="hidden" autocomplete="off">
             <input id="ai-search-input" type="search" maxlength="300" placeholder="Search photos, any language (/)" title="Describe what you look for, e.g. &quot;a red motorcycle&quot; (/)">
             <button type="submit" id="ai-search-btn" title="Search the current folder scope">Search</button>
         </form>
         <button id="ai-similar-btn" class="hidden" title="Find photos similar to the active photo">Similar</button>
-        <button id="people-btn" class="hidden" title="Face recognition and people profiles">People</button>
-        <button id="assign-person-btn" class="hidden" title="Say who is in the selected photos (Shift+P)">Name person</button>
-        <button id="ai-btn" class="hidden" title="AI index and settings">AI</button>
+    </div>
+    <div class="hgroup" role="group" aria-label="Actions">
+        <button id="assign-person-btn" class="hidden" title="Pick a face and say who it is (Shift+P)">Identify faces</button>
         <button id="download-btn" title="Download selected images (Z)">Download</button>
+    </div>
+    <div class="hgroup" role="group" aria-label="Library and application">
+        <div id="manage-wrap">
+            <button id="manage-btn" type="button" aria-haspopup="true" aria-expanded="false" title="Manage tags, people and AI">Manage &#9662;</button>
+            <div id="manage-menu" class="hidden" role="menu">
+                <button id="tags-btn" role="menuitem" title="Manage tags">Tags&hellip;</button>
+                <button id="people-btn" role="menuitem" class="hidden" title="Face recognition and people profiles">People&hellip;</button>
+                <button id="ai-btn" role="menuitem" class="hidden" title="AI index and settings">AI index&hellip;</button>
+            </div>
+        </div>
         <button id="theme-toggle" title="Cycle theme: light, dark, system">Theme: System</button>
         <button id="help-toggle" title="Show help and shortcuts">?</button>
-    <button id="sidebar-toggle" title="Toggle directory tree">Directories &#9776;</button>
+        <button id="sidebar-toggle" title="Toggle directory tree">Directories &#9776;</button>
+    </div>
   </header>
+  <div id="results-bar">
+    <button id="search-badge" class="hidden" title="Leave the search results and go back to the folder"></button>
+    <span id="suggest-actions" class="hidden">
+        <span id="suggest-hint">Select the photos that really match, then:</span>
+        <button id="suggest-accept" type="button" title="Add the tag to the selected photos">Tag selected</button>
+        <button id="suggest-reject" type="button" title="Remove the selected photos from these suggestions; they will not be suggested for this tag again">Not this tag</button>
+        <button id="suggest-done" type="button" title="Stop reviewing and go back to the folder">Done</button>
+    </span>
+  </div>
   <div id="layout">
     <main id="gallery">
       <div id="grid"></div>
@@ -1431,19 +1470,29 @@ class PhotoCullingApp:
     <div id="assign-modal" class="dialog-modal hidden" role="dialog" aria-modal="true" aria-labelledby="assign-title">
         <div class="dialog-panel">
             <div class="dialog-head">
-                <h2 id="assign-title">Who is in the selected photos?</h2>
+                <h2 id="assign-title">Who is in the photo?</h2>
                 <button id="assign-close" type="button">Close</button>
             </div>
             <div class="dialog-body">
+                <p id="assign-count" class="dialog-hint"></p>
+                <div id="assign-faces-wrap" class="hidden">
+                    <div id="assign-photo"><img id="assign-photo-img" alt=""><div id="assign-boxes"></div></div>
+                    <p class="dialog-hint">Click the face you want to name. Faces that already have a name can be cleared.</p>
+                    <div id="assign-faces" class="face-grid"></div>
+                </div>
+                <div id="assign-marked-wrap" class="hidden">
+                    <p class="dialog-hint">In this photo without a visible face:</p>
+                    <div id="assign-marked"></div>
+                </div>
                 <form id="assign-form" autocomplete="off">
-                    <p id="assign-count" class="dialog-hint"></p>
                     <div class="ai-row">
                         <input id="assign-name" type="text" maxlength="40" list="people-names" placeholder="Person name (existing or new)">
-                        <button type="submit">Assign</button>
+                        <button id="assign-submit" type="submit">Assign to face</button>
+                        <button id="assign-noface" type="button" title="The person is in the photo but no face shows (from behind, face covered...). Other faces in the photo are ignored.">Add without a face</button>
                     </div>
                 </form>
                 <p id="assign-error" class="dialog-error"></p>
-                <p class="dialog-hint">In each photo, the face that looks most like this person is confirmed (the largest face, for a new person). Faces already confirmed as someone else are left alone. Detect faces first in the People dialog.</p>
+                <p id="assign-multi-hint" class="dialog-hint hidden">With several photos selected, the face that looks most like this person is confirmed in each one (the largest face, for a new person). Faces already confirmed as someone else are left alone. To choose faces yourself, select a single photo.</p>
             </div>
         </div>
     </div>
@@ -1482,11 +1531,30 @@ class PhotoCullingApp:
                     <div class="ai-actions">
                         <button id="person-show" type="button">Show photos</button>
                         <button id="person-confirm" type="button">Confirm selected</button>
-                        <button id="person-reject" type="button">Not this person</button>
+                        <button id="person-reject" type="button" title="These faces are somebody else: say who, or skip">Not this person&hellip;</button>
                     </div>
                     <p class="dialog-hint">Faces with a dashed border were matched automatically and still need your check. Click faces to select them.</p>
                     <div id="person-faces" class="face-grid"></div>
                 </div>
+            </div>
+        </div>
+    </div>
+    <div id="reassign-modal" class="dialog-modal hidden" role="dialog" aria-modal="true" aria-labelledby="reassign-title">
+        <div class="dialog-panel">
+            <div class="dialog-head">
+                <h2 id="reassign-title">Who is it, then?</h2>
+                <button id="reassign-close" type="button">Cancel</button>
+            </div>
+            <div class="dialog-body">
+                <p id="reassign-info" class="dialog-hint"></p>
+                <form id="reassign-form" autocomplete="off">
+                    <div class="ai-row">
+                        <input id="reassign-name" type="text" maxlength="40" list="people-names" placeholder="Correct person (existing or new)">
+                        <button id="reassign-submit" type="submit">Assign</button>
+                        <button id="reassign-skip" type="button" title="Just remove them from this person; they stay unknown">Skip</button>
+                    </div>
+                </form>
+                <p id="reassign-error" class="dialog-error"></p>
             </div>
         </div>
     </div>

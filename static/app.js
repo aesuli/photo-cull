@@ -1866,6 +1866,7 @@ let aiEnabled = false;   // AI edition with a usable engine: tags get a Suggest 
 const peopleModal = document.getElementById('people-modal');
 const peopleBtn = document.getElementById('people-btn');
 const assignModal = document.getElementById('assign-modal');
+const reassignModal = document.getElementById('reassign-modal');
 const assignPersonBtn = document.getElementById('assign-person-btn');
 const personFilterSelect = document.getElementById('person-filter');
 const tagsBtn         = document.getElementById('tags-btn');
@@ -2247,7 +2248,7 @@ const ACTIONS = [
   { id: 'help', group: 'Other', label: 'Show/hide this help panel', defaultKey: '?', run: () => toggleHelp() },
   { id: 'tags-dialog', group: 'Other', label: 'Manage tags', defaultKey: 'Shift+t', run: () => openTagsDialog() },
   { id: 'similar', group: 'Other', needs: 'ai', label: 'Find photos similar to the active photo', defaultKey: 'Shift+m', run: () => runSimilar() },
-  { id: 'assign-person', group: 'Other', needs: 'faces', label: 'Say who is in the selected photos', defaultKey: 'Shift+p', run: () => openAssignDialog() },
+  { id: 'assign-person', group: 'Other', needs: 'faces', label: 'Identify faces: say who is in the selected photos', defaultKey: 'Shift+p', run: () => openAssignDialog() },
   { id: 'shortcuts-dialog', group: 'Other', label: 'Customize keyboard shortcuts', defaultKey: 'Shift+k', run: () => openShortcutsDialog() },
 ];
 
@@ -2560,7 +2561,7 @@ function closeShortcutsDialog() {
 function isDialogOpen() {
   return !tagsModal.classList.contains('hidden') || !shortcutsModal.classList.contains('hidden')
     || !aiModal.classList.contains('hidden') || !peopleModal.classList.contains('hidden')
-    || !assignModal.classList.contains('hidden');
+    || !assignModal.classList.contains('hidden') || !reassignModal.classList.contains('hidden');
 }
 
 document.getElementById('shortcuts-close').addEventListener('click', closeShortcutsDialog);
@@ -2584,7 +2585,8 @@ document.addEventListener('keydown', (event) => {
   if (isDialogOpen()) {
     if (event.key === 'Escape') {
       event.preventDefault();
-      if (!assignModal.classList.contains('hidden')) closeAssignDialog();
+      if (!reassignModal.classList.contains('hidden')) closeReassignDialog();
+      else if (!assignModal.classList.contains('hidden')) closeAssignDialog();
       else if (!peopleModal.classList.contains('hidden')) closePeopleDialog();
       else if (!aiModal.classList.contains('hidden')) closeAiDialog();
       else if (!shortcutsModal.classList.contains('hidden')) closeShortcutsDialog(); else closeTagsDialog();
@@ -3217,6 +3219,17 @@ fitBtn.addEventListener('click', () => {
 })();
 
 
+/* ── Manage menu (tags, people, AI index) ───────────────────── */
+{
+  const btn = document.getElementById('manage-btn');
+  const menu = document.getElementById('manage-menu');
+  const setOpen = (open) => { menu.classList.toggle('hidden', !open); btn.setAttribute('aria-expanded', String(open)); };
+  btn.addEventListener('click', (e) => { e.stopPropagation(); setOpen(menu.classList.contains('hidden')); });
+  menu.addEventListener('click', () => setOpen(false));
+  document.addEventListener('click', (e) => { if (!menu.contains(e.target)) setOpen(false); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setOpen(false); }, true);
+}
+
 /* ── AI search (only active when the server edition bundles it) ─────────────────────────── */
 let aiInfo = null;
 let aiPollTimer = 0;
@@ -3340,6 +3353,7 @@ async function suggestionAction(endpoint, body) {
 
 document.getElementById('suggest-accept').addEventListener('click', () => suggestionAction('tag_apply', { mode: 'add' }));
 document.getElementById('suggest-reject').addEventListener('click', () => suggestionAction('ai_reject', {}));
+document.getElementById('suggest-done').addEventListener('click', () => loadImages(currentDir));
 
 async function aiAnalyzeTags() {
   const list = document.getElementById('ai-tags-list');
@@ -3622,9 +3636,7 @@ document.getElementById('person-confirm').addEventListener('click', () => {
   const ids = selectedFaces.size ? [...selectedFaces] : null;
   if (ids) personAction({ action: 'confirm', faceIds: ids });
 });
-document.getElementById('person-reject').addEventListener('click', () => {
-  if (selectedFaces.size) personAction({ action: 'unassign', faceIds: [...selectedFaces] });
-});
+document.getElementById('person-reject').addEventListener('click', openReassignDialog);
 document.getElementById('person-show').addEventListener('click', () => {
   const name = openPerson.name;
   closePeopleDialog();
@@ -3668,27 +3680,196 @@ function closePeopleDialog() {
 peopleBtn.addEventListener('click', openPeopleDialog);
 
 /* Name the person in the selected photos straight from the grid */
-function openAssignDialog() {
+let assignFaces = [];          // faces of the photo when exactly one photo is selected
+let assignFaceId = null;       // the face picked in that photo
+let assignPhoto = '';
+let assignMarked = [];         // people marked in that photo without a visible face
+
+function setAssignError(text) { document.getElementById('assign-error').textContent = text || ''; }
+
+async function openAssignDialog() {
   const paths = getSelectedPaths();
   if (paths.length === 0) return false;
   setHelpVisible(false);
-  document.getElementById('assign-count').textContent = `${paths.length} selected photo${paths.length > 1 ? 's' : ''}`;
-  document.getElementById('assign-error').textContent = '';
+  const single = paths.length === 1;
+  document.getElementById('assign-count').textContent = single
+    ? paths[0].split('/').pop() : `${paths.length} selected photos`;
+  setAssignError('');
+  assignFaces = [];
+  assignFaceId = null;
+  assignPhoto = single ? paths[0] : '';
+  assignMarked = [];
+  setHidden('assign-faces-wrap', true);
+  setHidden('assign-marked-wrap', true);
+  setHidden('assign-multi-hint', single);
   assignModal.classList.remove('hidden');
   const input = document.getElementById('assign-name');
   input.value = '';
   input.focus();
+  if (single) await loadAssignFaces();
 }
-function closeAssignDialog() { assignModal.classList.add('hidden'); }
+
+function syncPhotoPeople(path, faces, marked = []) {
+  const item = allImages.find((i) => i.path === path);
+  if (!item) return;
+  const names = [...new Set([...faces.filter((f) => f.person).map((f) => f.person), ...marked.map((m) => m.person)])];
+  item.people = names.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+  refreshAllTagChips();
+}
+
+async function loadAssignFaces() {
+  const path = assignPhoto;
+  const wrap = document.getElementById('assign-faces-wrap');
+  setAssignError('Looking for faces…');
+  let faces;
+  let marked;
+  try {
+    ({ faces, marked } = await apiJson(`/api/faces_in_photo?path=${encodeURIComponent(path)}`));
+  } catch (e) {
+    if (assignPhoto === path) setAssignError(`Could not read the faces: ${e.message}`);
+    return;
+  }
+  if (assignPhoto !== path || assignModal.classList.contains('hidden')) return;
+  assignFaces = faces;
+  assignMarked = marked;
+  if (!faces.some((f) => f.id === assignFaceId)) assignFaceId = faces.length === 1 ? faces[0].id : null;
+  syncPhotoPeople(path, faces, marked);
+  renderAssignMarked();
+  if (faces.length === 0) { setAssignError('No face found in this photo. You can still add a person without a face.'); return; }
+  setAssignError('');
+  setHidden('assign-faces-wrap', false);
+  renderAssignFaces();
+  wrap.scrollIntoView({ block: 'nearest' });
+}
+
+function renderAssignMarked() {
+  const box = document.getElementById('assign-marked');
+  box.textContent = '';
+  setHidden('assign-marked-wrap', assignMarked.length === 0);
+  for (const m of assignMarked) {
+    const chip = document.createElement('span');
+    chip.className = 'marked-chip';
+    chip.textContent = m.person;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '×';
+    remove.title = `Remove ${m.person} from this photo`;
+    remove.addEventListener('click', async () => {
+      remove.disabled = true;
+      try {
+        await facesEdit({ action: 'unmark_photos', paths: [assignPhoto], personId: m.personId });
+        await loadPeople();
+        await loadAssignFaces();
+      } catch (e) { setAssignError(e.message); remove.disabled = false; }
+    });
+    chip.appendChild(remove);
+    box.appendChild(chip);
+  }
+}
+
+function pickAssignFace(id) {
+  assignFaceId = id;
+  renderAssignFaces();
+  document.getElementById('assign-name').focus();
+}
+
+function renderAssignFaces() {
+  const item = allImages.find((i) => i.path === assignPhoto);
+  const img = document.getElementById('assign-photo-img');
+  const src = `/thumb?path=${encodeURIComponent(assignPhoto)}&v=${(item && item.mtime) || 0}`;
+  if (img.getAttribute('src') !== src) img.src = src;
+  const boxes = document.getElementById('assign-boxes');
+  const grid = document.getElementById('assign-faces');
+  boxes.textContent = '';
+  grid.textContent = '';
+  assignFaces.forEach((face, index) => {
+    const selected = face.id === assignFaceId;
+    const box = document.createElement('div');
+    box.className = `face-box${selected ? ' selected' : ''}${face.person ? ' named' : ''}`;
+    Object.assign(box.style, { left: `${face.x * 100}%`, top: `${face.y * 100}%`, width: `${face.w * 100}%`, height: `${face.h * 100}%` });
+    const num = document.createElement('span');
+    num.textContent = String(index + 1);
+    box.appendChild(num);
+    box.addEventListener('click', () => pickAssignFace(face.id));
+    boxes.appendChild(box);
+
+    const tile = document.createElement('div');
+    tile.className = `face-tile${selected ? ' selected' : ''}`;
+    const crop = makeCrop(face.id);
+    crop.addEventListener('click', () => pickAssignFace(face.id));
+    const label = document.createElement('div');
+    label.className = 'face-label';
+    label.textContent = `${index + 1}. ${face.person || 'Unknown'}${face.person && !face.confirmed ? ' (to verify)' : ''}`;
+    tile.append(crop, label);
+    if (face.person) {
+      const clear = document.createElement('button');
+      clear.type = 'button';
+      clear.textContent = 'Remove';
+      clear.title = `This is not ${face.person}: remove the name from this face`;
+      clear.addEventListener('click', async () => {
+        clear.disabled = true;
+        try {
+          await facesEdit({ action: 'unassign', faceIds: [face.id] });
+          await loadPeople();
+          await loadAssignFaces();
+        } catch (e) { setAssignError(e.message); clear.disabled = false; }
+      });
+      tile.appendChild(clear);
+    }
+    grid.appendChild(tile);
+  });
+}
+
+function closeAssignDialog() {
+  assignModal.classList.add('hidden');
+  assignPhoto = '';
+}
 assignPersonBtn.addEventListener('click', openAssignDialog);
 document.getElementById('assign-close').addEventListener('click', closeAssignDialog);
 assignModal.addEventListener('click', (e) => { if (e.target === assignModal) closeAssignDialog(); });
+document.getElementById('assign-noface').addEventListener('click', async () => {
+  const input = document.getElementById('assign-name');
+  const name = input.value.trim();
+  if (!name) { setAssignError('Type a name.'); input.focus(); return; }
+  const paths = getSelectedPaths();
+  try {
+    const out = await facesEdit({ action: 'mark_photos', paths, name });
+    await loadPeople();
+    peopleDirty = true;
+    if (assignPhoto) {
+      input.value = '';
+      await loadAssignFaces();
+    } else {
+      const done = new Set(out.paths);
+      for (const item of allImages) {
+        if (done.has(item.path) && !(item.people || []).includes(out.name)) {
+          item.people = [...(item.people || []), out.name].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+        }
+      }
+      refreshAllTagChips();
+      closeAssignDialog();
+    }
+  } catch (err) { setAssignError(err.message); }
+});
 document.getElementById('assign-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const name = document.getElementById('assign-name').value.trim();
-  const error = document.getElementById('assign-error');
+  const input = document.getElementById('assign-name');
+  const name = input.value.trim();
+  if (!name) { setAssignError('Type a name.'); return; }
+  if (assignPhoto && assignFaces.length) {
+    // One photo with its faces on screen: the user says which face it is.
+    if (assignFaceId === null) { setAssignError('Click the face to name first.'); return; }
+    const path = assignPhoto;
+    try {
+      await facesEdit({ action: 'assign', faceIds: [assignFaceId], name });
+      await loadPeople();
+      input.value = '';
+      await loadAssignFaces();
+      if (assignPhoto === path && assignFaces.every((f) => f.person && f.confirmed)) closeAssignDialog();
+    } catch (err) { setAssignError(err.message); }
+    return;
+  }
   const paths = getSelectedPaths();
-  if (!name) { error.textContent = 'Type a name.'; return; }
   try {
     const out = await facesEdit({ action: 'assign_photos', paths, name });
     const done = new Set(out.paths);
@@ -3701,10 +3882,50 @@ document.getElementById('assign-form').addEventListener('submit', async (e) => {
     await loadPeople();
     refreshAllTagChips();
     peopleDirty = true;      // other photos may now be matched automatically
-    const skipped = out.noFaces ? ` ${out.noFaces} had no usable face (is face detection done?).` : '';
+    const skipped = out.noFaces ? ` ${out.noFaces} had no usable face.` : '';
     if (out.noFaces || out.paths.length === 0) window.alert(`${out.paths.length} photo(s) assigned to “${out.name}”.${skipped}`);
-  } catch (err) { error.textContent = err.message; }
+  } catch (err) { setAssignError(err.message); }
 });
+
+/* "Not this person": say who it is instead, or skip */
+let reassignFaceIds = [];
+function openReassignDialog() {
+  if (!openPerson || selectedFaces.size === 0) return;
+  reassignFaceIds = [...selectedFaces];
+  const n = reassignFaceIds.length;
+  document.getElementById('reassign-info').textContent =
+    `${n} face${n > 1 ? 's' : ''} will be removed from “${openPerson.name}” and never matched to them again. Who is it instead?`;
+  document.getElementById('reassign-error').textContent = '';
+  reassignModal.classList.remove('hidden');
+  const input = document.getElementById('reassign-name');
+  input.value = '';
+  input.focus();
+}
+function closeReassignDialog() { reassignModal.classList.add('hidden'); }
+async function finishReassign(name) {
+  const error = document.getElementById('reassign-error');
+  if (name && openPerson && name.toLowerCase() === openPerson.name.toLowerCase()) {
+    error.textContent = `That is the same person (“${openPerson.name}”). Pick another name, or press Skip.`;
+    return;
+  }
+  try {
+    await facesEdit({ action: 'unassign', faceIds: reassignFaceIds });
+    if (name) await facesEdit({ action: 'assign', faceIds: reassignFaceIds, name });
+    closeReassignDialog();
+    await refreshPeopleDialog();
+  } catch (e) { error.textContent = e.message; }
+}
+document.getElementById('reassign-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const name = document.getElementById('reassign-name').value.trim();
+  if (!name) { document.getElementById('reassign-error').textContent = 'Type a name, or press Skip.'; return; }
+  finishReassign(name);
+});
+document.getElementById('reassign-skip').addEventListener('click', () => finishReassign(''));
+document.getElementById('reassign-close').addEventListener('click', closeReassignDialog);
+reassignModal.addEventListener('click', (e) => { if (e.target === reassignModal) closeReassignDialog(); });
+document.getElementById('reassign-name').addEventListener('keydown', (e) => e.stopPropagation());
+document.getElementById('assign-name').addEventListener('keydown', (e) => e.stopPropagation());
 document.getElementById('people-close').addEventListener('click', closePeopleDialog);
 peopleModal.addEventListener('click', (e) => { if (e.target === peopleModal) closePeopleDialog(); });
 

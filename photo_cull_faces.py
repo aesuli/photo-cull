@@ -243,6 +243,10 @@ class FaceService:
             con.execute("CREATE INDEX IF NOT EXISTS idx_faces_cluster ON faces (cluster)")
             con.execute("CREATE TABLE IF NOT EXISTS faces_done (path TEXT PRIMARY KEY, mtime REAL)")
             con.execute(
+                "CREATE TABLE IF NOT EXISTS photo_people (path TEXT NOT NULL, person_id INTEGER NOT NULL, "
+                "PRIMARY KEY (path, person_id))"
+            )
+            con.execute(
                 "CREATE TABLE IF NOT EXISTS face_rejections (face_id INTEGER NOT NULL, person_id INTEGER NOT NULL, "
                 "PRIMARY KEY (face_id, person_id))"
             )
@@ -466,7 +470,12 @@ class FaceService:
                 "(SELECT id FROM faces WHERE person_id = p.id ORDER BY confirmed DESC, score * w * h DESC LIMIT 1) "
                 "FROM people p LEFT JOIN faces f ON f.person_id = p.id GROUP BY p.id ORDER BY p.name COLLATE NOCASE"
             ).fetchall()
-        return [{"id": r[0], "name": r[1], "faces": r[2], "photos": r[3], "toCheck": r[4], "sample": r[5]} for r in rows]
+            both = dict(con.execute(
+                "SELECT person_id, COUNT(DISTINCT path) FROM ("
+                "SELECT person_id, path FROM faces WHERE person_id IS NOT NULL "
+                "UNION SELECT person_id, path FROM photo_people) GROUP BY person_id").fetchall())
+        return [{"id": r[0], "name": r[1], "faces": r[2], "photos": both.get(r[0], 0), "toCheck": r[4], "sample": r[5]}
+                for r in rows]
 
     def groups(self, limit: int = 40, per_group: int = 8) -> list:
         with self.db() as con:
@@ -490,10 +499,46 @@ class FaceService:
             ).fetchall()
         return [{"id": r[0], "path": r[1].replace("\\", "/"), "confirmed": bool(r[2])} for r in rows]
 
+    def faces_in_photo(self, path: str) -> dict:
+        """Every face of one photo, left to right, with who it is (if known), plus the people
+        marked in the photo without a face. Detects on the fly when the photo was never scanned."""
+        path = str(path)
+        self._detect_missing([path])
+        both = (path, path.replace("/", "\\"))
+        with self.db() as con:
+            rows = con.execute(
+                "SELECT f.id, f.x, f.y, f.w, f.h, f.confirmed, p.id, p.name FROM faces f "
+                "LEFT JOIN people p ON p.id = f.person_id WHERE f.path IN (?, ?) ORDER BY f.x", both).fetchall()
+            marked = con.execute(
+                "SELECT DISTINCT p.id, p.name FROM photo_people m JOIN people p ON p.id = m.person_id "
+                "WHERE m.path IN (?, ?) ORDER BY p.name COLLATE NOCASE", both).fetchall()
+        return {
+            "faces": [{"id": r[0], "x": r[1], "y": r[2], "w": r[3], "h": r[4], "confirmed": bool(r[5]),
+                       "personId": r[6], "person": r[7]} for r in rows],
+            "marked": [{"personId": r[0], "person": r[1]} for r in marked],
+        }
+
+    def mark_photos(self, paths: list, person_id=None, name: str = "") -> dict:
+        """Say that a person is in these photos although no face shows (seen from behind, face
+        covered...). Other faces in the photos are irrelevant and left untouched."""
+        with self.db() as con:
+            pid = self._person_id(con, person_id, name)
+            pname = con.execute("SELECT name FROM people WHERE id = ?", (pid,)).fetchone()[0]
+            keys = [str(p).replace("/", os.sep) for p in dict.fromkeys(paths)]
+            con.executemany("INSERT OR IGNORE INTO photo_people (path, person_id) VALUES (?, ?)", [(k, pid) for k in keys])
+        return {"personId": pid, "name": pname, "paths": [str(p) for p in dict.fromkeys(paths)]}
+
+    def unmark_photos(self, paths: list, person_id: int):
+        with self.db() as con:
+            for path in dict.fromkeys(str(p) for p in paths):
+                con.execute("DELETE FROM photo_people WHERE person_id = ? AND path IN (?, ?)",
+                            (person_id, path, path.replace("/", "\\")))
+
     def people_by_path(self) -> dict:
         with self.db() as con:
             rows = con.execute(
-                "SELECT f.path, p.name FROM faces f JOIN people p ON p.id = f.person_id GROUP BY f.path, p.id"
+                "SELECT f.path, p.name FROM faces f JOIN people p ON p.id = f.person_id GROUP BY f.path, p.id "
+                "UNION SELECT m.path, p.name FROM photo_people m JOIN people p ON p.id = m.person_id"
             ).fetchall()
         result = {}
         for path, name in rows:
@@ -616,6 +661,7 @@ class FaceService:
         with self.db() as con:
             con.execute("UPDATE faces SET person_id = NULL, confirmed = 0, cluster = NULL WHERE person_id = ?", (person_id,))
             con.execute("DELETE FROM face_rejections WHERE person_id = ?", (person_id,))
+            con.execute("DELETE FROM photo_people WHERE person_id = ?", (person_id,))
             con.execute("DELETE FROM people WHERE id = ?", (person_id,))
 
     def merge(self, source: int, target: int):
@@ -626,6 +672,8 @@ class FaceService:
                 raise ValueError("Unknown person")
             con.execute("UPDATE faces SET person_id = ? WHERE person_id = ?", (target, source))
             con.execute("DELETE FROM face_rejections WHERE person_id = ?", (source,))
+            con.execute("UPDATE OR IGNORE photo_people SET person_id = ? WHERE person_id = ?", (target, source))
+            con.execute("DELETE FROM photo_people WHERE person_id = ?", (source,))
             con.execute("DELETE FROM people WHERE id = ?", (source,))
 
     # -- face thumbnails --
