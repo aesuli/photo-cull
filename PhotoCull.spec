@@ -11,7 +11,7 @@ app_name = 'PhotoCull-AI' if ai else 'PhotoCull'
 
 datas = [('static', 'static')]
 binaries = []
-hiddenimports = []
+hiddenimports = ['photo_cull_watch', 'watchdog.observers', 'watchdog.events']
 excludes = []
 if ai:
     hiddenimports += ['photo_cull_ai', 'photo_cull_faces']

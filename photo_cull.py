@@ -30,6 +30,8 @@ from datetime import datetime
 from cherrypy.lib import static as cherrypy_static
 from PIL import Image, ImageOps
 
+import photo_cull_watch
+
 try:    # The AI edition ships photo_cull_ai.py; the lighter edition is built without it.
     import photo_cull_ai
 except ImportError:
@@ -226,6 +228,17 @@ class ApiHandler:
             done=True,
         )
         return result
+
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
+    def changes(self, since="0"):
+        """Image/folder changes made outside the app since generation `since` (see
+        photo_cull_watch). The client keeps the returned `gen` for its next poll."""
+        try:
+            since = int(since)
+        except (TypeError, ValueError):
+            since = 0
+        return self._app.watcher.changes_since(since)
 
     @cherrypy.expose
     @cherrypy.tools.json_out()
@@ -723,6 +736,12 @@ class PhotoCullingApp:
         self._init_db()
         self.ai = photo_cull_ai.AIService(self) if photo_cull_ai is not None else None
         self.api = ApiHandler(self)
+        self.watcher = photo_cull_watch.LibraryWatcher(
+            base_dir, is_image_file, ignore=[data_dir, self.cache_dir, self.preview_dir])
+
+    def start_watching(self):
+        """Start tracking changes to the photo folder (no-op if watchdog is unavailable)."""
+        return self.watcher.start()
 
     def _connect(self):
         """Open the database. WAL lets readers and the UI's small writes proceed while a
@@ -1314,6 +1333,7 @@ class PhotoCullingApp:
         <select id="rating-filter" title="Filter images by rating"></select>
         <select id="tag-filter" title="Filter images by tag"></select>
         <select id="person-filter" class="hidden" title="Filter images by recognised person"></select>
+        <button id="changes-badge" class="hidden" title="Photos or folders were added, removed or changed outside the app. Click to reload."></button>
         <button id="stale-badge" class="hidden" title="Filters or sorting no longer match the edited images. Click to refresh the view."></button>
         <button id="tags-btn" title="Manage tags">Tags</button>
         <span id="results-bar">
@@ -1656,6 +1676,7 @@ def create_app(base_dir: Path, data_dir: Path) -> cherrypy.Application:
     Helper that creates the CherryPy root app object.
     """
     app = PhotoCullingApp(base_dir, data_dir)
+    app.start_watching()
     # Thumbnail requests can block while images are decoded; keep enough threads free for the API.
     cherrypy.config.update({"server.thread_pool": 32})
     return app

@@ -2748,6 +2748,7 @@ fullPageRating.addEventListener('click', (event) => {
 async function loadImages(dir) {
   clearSearchState();
   currentDir = dir || '';
+  noteViewReloaded();
   imageLoadRequestId += 1;
   const requestId = imageLoadRequestId;
   const loadId = createImageLoadId();
@@ -2835,6 +2836,15 @@ function buildTreeNode(item) {
 
   let loaded = false;
   let isExpanded = false;
+  node.treeNode = {
+    item,
+    childrenEl: children,
+    isLoaded: () => loaded,
+    setHasChildren(value) {
+      item.hasChildren = value;
+      toggle.classList.toggle('leaf', !value);
+    },
+  };
 
   async function toggleExpand() {
     if (!item.hasChildren) return;
@@ -2872,6 +2882,30 @@ function buildTreeNode(item) {
   });
 
   return node;
+}
+
+/* Re-read the folder tree after folders were added/removed outside the app, keeping the
+   expanded folders and the selection. Only levels that were already loaded are fetched. */
+async function refreshTreeLevel(container, dir) {
+  const items = await fetchTreeChildren(dir);
+  const existing = new Map();
+  for (const el of container.children) {
+    if (el.treeNode) existing.set(el.treeNode.item.path, el);
+  }
+  const wanted = new Set(items.map(i => i.path));
+  for (const [path, el] of existing) {
+    if (!wanted.has(path)) el.remove();
+  }
+  for (const item of items) {
+    let el = existing.get(item.path);
+    if (el) {
+      el.treeNode.setHasChildren(item.hasChildren);
+      if (el.treeNode.isLoaded()) await refreshTreeLevel(el.treeNode.childrenEl, item.path);
+    } else {
+      el = buildTreeNode(item);
+    }
+    container.appendChild(el);      // also puts an existing node in its new sorted position
+  }
 }
 
 async function initTree() {
@@ -2912,6 +2946,98 @@ async function initTree() {
   // Load root images on startup
   loadImages('');
 }
+
+/* ── Changes made outside the app ───────────────────────────────
+   The server watches the photo folder (photo_cull_watch.py) and publishes a debounced
+   "generation" number. We poll it cheaply and offer a reload instead of moving the grid
+   under the user's hands. */
+const changesBadge = document.getElementById('changes-badge');
+const CHANGES_POLL_MS = 4000;
+let changesGen = null;            // last generation seen; null until the first poll
+let changesPendingDirs = new Set();
+let changesPendingTree = false;
+let changesPendingAll = false;
+let changesTimer = 0;
+
+function changeAffectsView() {
+  if (changesPendingAll) return true;
+  const base = currentDir.replace(/^\/+|\/+$/g, '');
+  for (const d of changesPendingDirs) {
+    if (d === base) return true;
+    if (includeSubdirectories && (base === '' || d.startsWith(base + '/'))) return true;
+  }
+  return false;
+}
+
+function updateChangesBadge() {
+  const viewChanged = changeAffectsView();
+  const show = viewChanged || changesPendingTree;
+  changesBadge.classList.toggle('hidden', !show);
+  if (show) {
+    changesBadge.textContent = viewChanged
+      ? '↻ Folder changed on disk – reload'
+      : '↻ Folders changed on disk – reload';
+  }
+}
+
+/* A (re)load of the view picks up every pending change that concerns it. */
+function noteViewReloaded() {
+  if (!changesPendingAll && changesPendingDirs.size === 0) return;
+  const base = currentDir.replace(/^\/+|\/+$/g, '');
+  for (const d of [...changesPendingDirs]) {
+    if (d === base || (includeSubdirectories && (base === '' || d.startsWith(base + '/')))) {
+      changesPendingDirs.delete(d);
+    }
+  }
+  changesPendingAll = false;
+  updateChangesBadge();
+}
+
+async function pollChanges() {
+  changesTimer = 0;
+  let again = true;
+  try {
+    if (!document.hidden) {
+      const res = await fetch(`/api/changes?since=${changesGen ?? 0}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (!data.enabled) { again = false; return; }       // watching unavailable: stop polling
+        if (changesGen !== null && data.gen !== changesGen) {
+          if (data.overflow) changesPendingAll = true;
+          for (const d of data.dirs) changesPendingDirs.add(d);
+          changesPendingTree = changesPendingTree || data.tree;
+          updateChangesBadge();
+        }
+        changesGen = data.gen;
+      }
+    }
+  } catch (e) {
+    /* server briefly unreachable: try again next tick */
+  } finally {
+    if (again) changesTimer = setTimeout(pollChanges, CHANGES_POLL_MS);
+  }
+}
+
+async function applyChanges() {
+  const treeChanged = changesPendingTree || changesPendingAll;
+  changesPendingDirs = new Set();
+  changesPendingTree = false;
+  changesPendingAll = false;
+  changesBadge.classList.add('hidden');
+  if (treeChanged) {
+    try { await refreshTreeLevel(treeRoot, ''); } catch (e) { console.error('Failed to refresh tree:', e); }
+  }
+  loadImages(currentDir);
+}
+
+changesBadge.addEventListener('click', () => { if (fullPageIndex < 0) applyChanges(); });
+changesTimer = setTimeout(pollChanges, 0);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && changesGen !== null) {      // catch up right away on return to the tab
+    clearTimeout(changesTimer);
+    changesTimer = setTimeout(pollChanges, 0);
+  }
+});
 
 /* ── Sidebar resize ──────────────────────────────────────────── */
 const resizeHandle = document.getElementById('sidebar-resize-handle');

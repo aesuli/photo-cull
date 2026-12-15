@@ -1127,6 +1127,7 @@ input[type="color"] {
   padding: 0 14px 14px;
 }
 
+#changes-badge,
 #stale-badge {
   padding: 3px 10px;
   border-radius: 4px;
@@ -1137,10 +1138,12 @@ input[type="color"] {
   font-weight: 600;
 }
 
+#changes-badge:hover,
 #stale-badge:hover {
   background: rgba(210, 153, 34, 0.32);
 }
 
+#changes-badge.hidden,
 #stale-badge.hidden {
   display: none;
 }
