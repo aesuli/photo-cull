@@ -579,11 +579,11 @@ class ApiHandler:
 
     @cherrypy.expose
     @cherrypy.tools.json_out()
-    def faces_of(self, person="", offset="0", limit="120"):
+    def faces_of(self, person="", offset="0", limit="120", view="all"):
         pid = self._int(person)
-        if pid is None:
+        if pid is None or view not in ("all", "accepted", "rejected"):
             raise cherrypy.HTTPError(400, "Bad request")
-        return self._faces().faces_of(pid, max(0, self._int(offset, 0)), max(1, min(500, self._int(limit, 120))))
+        return self._faces().faces_of(pid, max(0, self._int(offset, 0)), max(1, min(500, self._int(limit, 120))), view)
 
     @cherrypy.expose
     @cherrypy.tools.json_out()
@@ -615,7 +615,7 @@ class ApiHandler:
         """Edit profiles. Payload {action, ...}: assign {faceIds|cluster, personId|name},
         assign_photos {paths, personId|name}, mark_photos {paths, personId|name} (person present without a
         visible face), unmark_photos {paths, personId}, unassign {faceIds},
-        confirm {faceIds}, rename {personId, name}, delete {personId}, merge {source, target}."""
+        confirm {faceIds}, restore {faceIds, personId, confirmedIds}, forget_rejection {faceIds, personId}, rename {personId, name}, delete {personId}, merge {source, target}."""
         faces = self._faces()
         p = cherrypy.request.json or {}
         action = str(p.get("action", ""))
@@ -637,6 +637,11 @@ class ApiHandler:
                 faces.unassign(ids)
             elif action == "confirm":
                 faces.confirm(ids)
+            elif action == "restore":
+                confirmed = [i for i in (self._int(v) for v in p.get("confirmedIds", []) or []) if i is not None]
+                faces.restore(ids, self._int(p.get("personId"), -1), confirmed)
+            elif action == "forget_rejection":
+                faces.forget_rejection(ids, self._int(p.get("personId"), -1))
             elif action == "rename":
                 faces.rename(self._int(p.get("personId"), -1), str(p.get("name", "")))
             elif action == "delete":
@@ -1528,16 +1533,27 @@ class PhotoCullingApp:
                         <select id="person-merge" title="Merge this profile into another one"></select>
                         <button id="person-delete" type="button">Delete profile</button>
                     </div>
+                    <div class="person-tabs" role="tablist">
+                        <button type="button" class="person-tab active" data-view="all" role="tab">All</button>
+                        <button type="button" class="person-tab" data-view="accepted" role="tab" title="Faces you confirmed as this person">Accepted</button>
+                        <button type="button" class="person-tab" data-view="rejected" role="tab" title="Faces you said are not this person">Rejected</button>
+                    </div>
                     <div class="ai-actions">
                         <button id="person-show" type="button">Show photos</button>
                         <button id="person-confirm" type="button">Confirm selected</button>
                         <button id="person-reject" type="button" title="These faces are somebody else: say who, or skip">Not this person&hellip;</button>
+                        <button id="person-restore" type="button" class="hidden" title="These faces are this person after all">It is this person</button>
+                        <button id="person-forget" type="button" class="hidden" title="Stop excluding these faces: they may be matched to this person again">Forget rejection</button>
                     </div>
-                    <p class="dialog-hint">Faces with a dashed border were matched automatically and still need your check. Click faces to select them.</p>
+                    <p id="person-hint" class="dialog-hint">Faces with a dashed border were matched automatically and still need your check. Click faces to select them.</p>
                     <div id="person-faces" class="face-grid"></div>
                 </div>
             </div>
         </div>
+    </div>
+    <div id="undo-toast" class="hidden" role="status">
+        <span id="undo-text"></span>
+        <button id="undo-btn" type="button">Undo</button>
     </div>
     <div id="reassign-modal" class="dialog-modal hidden" role="dialog" aria-modal="true" aria-labelledby="reassign-title">
         <div class="dialog-panel">

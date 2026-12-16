@@ -491,13 +491,40 @@ class FaceService:
                 result.append({"cluster": cluster, "size": size, "faces": ids})
         return result
 
-    def faces_of(self, person_id: int, offset: int = 0, limit: int = 120) -> list:
+    def faces_of(self, person_id: int, offset: int = 0, limit: int = 120, view: str = "all") -> list:
+        """Faces of a profile. view: 'all', 'accepted' (confirmed by the user) or 'rejected' (faces the
+        user said are not this person; 'person' tells who they are now, if anybody)."""
         with self.db() as con:
+            if view == "rejected":
+                rows = con.execute(
+                    "SELECT f.id, f.path, f.confirmed, p.name FROM face_rejections r JOIN faces f ON f.id = r.face_id "
+                    "LEFT JOIN people p ON p.id = f.person_id WHERE r.person_id = ? "
+                    "ORDER BY f.score * f.w * f.h DESC LIMIT ? OFFSET ?", (person_id, limit, offset)
+                ).fetchall()
+                return [{"id": r[0], "path": r[1].replace("\\", "/"), "confirmed": bool(r[2]), "person": r[3]} for r in rows]
             rows = con.execute(
                 "SELECT id, path, confirmed FROM faces WHERE person_id = ? "
-                "ORDER BY confirmed ASC, score * w * h DESC LIMIT ? OFFSET ?", (person_id, limit, offset)
+                + ("AND confirmed = 1 " if view == "accepted" else "")
+                + "ORDER BY confirmed ASC, score * w * h DESC LIMIT ? OFFSET ?", (person_id, limit, offset)
             ).fetchall()
         return [{"id": r[0], "path": r[1].replace("\\", "/"), "confirmed": bool(r[2])} for r in rows]
+
+    def restore(self, face_ids: list, person_id: int, confirmed_ids: list):
+        """Undo 'not this person': give the faces back to the profile, confirmed or not as they were."""
+        confirmed = {int(i) for i in confirmed_ids}
+        with self.db() as con:
+            if not con.execute("SELECT 1 FROM people WHERE id = ?", (person_id,)).fetchone():
+                raise ValueError("That profile no longer exists")
+            for fid in (int(i) for i in face_ids):
+                con.execute("UPDATE faces SET person_id = ?, confirmed = ?, cluster = NULL WHERE id = ?",
+                            (person_id, 1 if fid in confirmed else 0, fid))
+                con.execute("DELETE FROM face_rejections WHERE face_id = ? AND person_id = ?", (fid, person_id))
+
+    def forget_rejection(self, face_ids: list, person_id: int):
+        """Take faces off a profile's 'not this person' list, so they can be matched to it again."""
+        with self.db() as con:
+            con.executemany("DELETE FROM face_rejections WHERE face_id = ? AND person_id = ?",
+                            [(int(i), person_id) for i in face_ids])
 
     def faces_in_photo(self, path: str) -> dict:
         """Every face of one photo, left to right, with who it is (if known), plus the people

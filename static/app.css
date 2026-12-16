@@ -1175,7 +1175,7 @@ input[type="color"] {
   border-radius: 4px;
   padding: 3px 8px;
 }
-#ai-search-btn, #ai-similar-btn, #ai-btn, #people-btn, #assign-person-btn, #assign-modal button, #reassign-modal button, #people-modal button, #suggest-actions button, #manage-btn, #manage-menu button, #search-badge, .ai-actions button, .ai-tag-row button {
+#ai-search-btn, #ai-similar-btn, #ai-btn, #people-btn, #assign-person-btn, #assign-modal button, #reassign-modal button, #people-modal button, #suggest-actions button, .person-tab, #manage-btn, #manage-menu button, #search-badge, .ai-actions button, .ai-tag-row button {
   padding: 4px 10px;
   background: var(--bg-control);
   border: 1px solid var(--border-control);
@@ -1255,6 +1255,17 @@ input[type="color"] {
 .face-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; }
 .face-grid .face { position: relative; border: 2px solid transparent; border-radius: 8px; overflow: hidden; cursor: pointer; line-height: 0; }
 .face-grid .face img { width: 100%; aspect-ratio: 1; object-fit: cover; }
+#undo-toast {
+  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 2000;
+  display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-radius: 6px;
+  background: var(--bg-control); color: var(--fg-control); border: 1px solid var(--border-control);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5); font-size: 0.9rem;
+}
+#undo-toast.hidden { display: none; }
+#undo-toast button { padding: 3px 10px; background: transparent; color: #58a6ff; border: 1px solid #58a6ff; border-radius: 4px; cursor: pointer; }
+.person-tabs { display: flex; gap: 6px; margin: 10px 0 0; }
+.person-tab.active { border-color: #58a6ff; color: #58a6ff; }
+.face-grid .face.rejected { opacity: 0.8; }
 .face-grid .face.auto { border: 2px dashed #d29922; }
 .face-grid .face.selected { border-color: #58a6ff; box-shadow: 0 0 0 2px #58a6ff; }
 

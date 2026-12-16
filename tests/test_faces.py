@@ -179,6 +179,46 @@ class FaceTests(unittest.TestCase):
         with sqlite3.connect(self.app.db_path) as con:
             self.assertEqual(con.execute("SELECT COUNT(*) FROM face_rejections").fetchone()[0], 1)
 
+    def test_accepted_and_rejected_views(self):
+        self._index()
+        red_group = next(g for g in self.faces.groups() if "red" in self._path_of(g["faces"][0]))
+        pid = self.faces.assign(cluster=red_group["cluster"], name="Alice")
+        self._photo("red")
+        self._index()
+        accepted = self.faces.faces_of(pid, view="accepted")
+        self.assertTrue(accepted and all(f["confirmed"] for f in accepted))
+        self.assertEqual(self.faces.faces_of(pid, view="rejected"), [])
+        wrong = accepted[0]["id"]
+        self.faces.unassign([wrong])                                # a wrongly accepted face
+        self.assertNotIn(wrong, [f["id"] for f in self.faces.faces_of(pid, view="accepted")])
+        rejected = self.faces.faces_of(pid, view="rejected")
+        self.assertEqual([f["id"] for f in rejected], [wrong])
+        self.assertIsNone(rejected[0]["person"])
+        self.faces.forget_rejection([wrong], pid)
+        self.assertEqual(self.faces.faces_of(pid, view="rejected"), [])
+        self.faces.unassign([wrong])
+        self.faces.assign([wrong], person_id=pid)                   # "It is this person"
+        self.assertEqual(self.faces.faces_of(pid, view="rejected"), [])
+        self.assertIn(wrong, [f["id"] for f in self.faces.faces_of(pid, view="accepted")])
+
+    def test_restore_undoes_not_this_person(self):
+        self._index()
+        red_group = next(g for g in self.faces.groups() if "red" in self._path_of(g["faces"][0]))
+        pid = self.faces.assign(cluster=red_group["cluster"], name="Alice")
+        self._photo("red")
+        self._index()
+        before = {f["id"]: f["confirmed"] for f in self.faces.faces_of(pid)}
+        self.assertIn(False, before.values())
+        self.assertIn(True, before.values())
+        ids = list(before)
+        self.faces.unassign(ids)
+        self.faces.assign(ids[:1], name="Bob")                      # also given to somebody else
+        self.faces.restore(ids, pid, [i for i, c in before.items() if c])
+        self.assertEqual({f["id"]: f["confirmed"] for f in self.faces.faces_of(pid)}, before)
+        self.assertEqual(self.faces.faces_of(pid, view="rejected"), [])
+        with self.assertRaises(ValueError):
+            self.faces.restore(ids, 9999, [])
+
     def test_rename_merge_delete(self):
         self._index()
         a, b = self.faces.groups()

@@ -98,6 +98,10 @@ if (status.faces) {
   check('reassign dialog closes', await waitFor(`document.getElementById('reassign-modal').classList.contains('hidden')`));
   await ev(`{ const g=document.querySelectorAll('#person-faces .face'); if(g[0]) g[0].click(); } document.getElementById('person-reject').click(); document.getElementById('reassign-skip').click()`);
   check('Skip only unassigns', await waitFor(`window.__faceCalls.length===4`) && (await ev(`window.__faceCalls[3]`)).includes('"unassign"'));
+  check('an undo toast appears after Skip', await waitFor(`!document.getElementById('undo-toast').classList.contains('hidden')`));
+  await ev(`document.getElementById('undo-btn').click()`);
+  check('Undo restores the faces to the person', await waitFor(`window.__faceCalls.length===5`) && (await ev(`window.__faceCalls[4]`)).includes('"restore"') && (await ev(`window.__faceCalls[4]`)).includes('"confirmedIds"'));
+  check('the toast hides after Undo', await waitFor(`document.getElementById('undo-toast').classList.contains('hidden')`));
   await ev(`document.getElementById('people-close').click(); window.fetch=window.__realFetch; 0`);
   check('people dialog closes', await ev(`document.getElementById('people-modal').classList.contains('hidden')`));
 }

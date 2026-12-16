@@ -3567,7 +3567,33 @@ async function peoplePoll() {
   else if (wasBusy) refreshPeopleDialog();
 }
 
+const personFacesShown = new Map();   // face id -> confirmed, for the faces last listed (used by undo)
+let personView = 'all';       // 'all' | 'accepted' | 'rejected'
+
+function setPersonView(view) {
+  personView = view;
+  document.querySelectorAll('.person-tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
+  const rejected = view === 'rejected';
+  setHidden('person-confirm', rejected || view === 'accepted');
+  setHidden('person-reject', rejected);
+  setHidden('person-restore', !rejected);
+  setHidden('person-forget', !rejected);
+  document.getElementById('person-hint').textContent = rejected
+    ? 'Faces you said are not this person. Hover a face to see who it is now. Select faces to put them back or to stop excluding them.'
+    : view === 'accepted'
+      ? 'Faces you confirmed as this person. Select the wrong ones and press “Not this person…”.'
+      : 'Faces with a dashed border were matched automatically and still need your check. Click faces to select them.';
+}
+document.querySelectorAll('.person-tab').forEach((t) => t.addEventListener('click', () => {
+  if (!openPerson) return;
+  setPersonView(t.dataset.view);
+  selectedFaces = new Set();
+  faceAnchor = null;
+  renderPersonFaces();
+}));
+
 function showPerson(person) {
+  if (!openPerson || openPerson.id !== person.id) setPersonView('all');
   openPerson = person;
   selectedFaces = new Set();
   faceAnchor = null;
@@ -3583,15 +3609,16 @@ function showPerson(person) {
 
 async function renderPersonFaces() {
   const grid = document.getElementById('person-faces');
-  const faces = await apiJson(`/api/faces_of?person=${openPerson.id}&limit=300`);
+  const faces = await apiJson(`/api/faces_of?person=${openPerson.id}&limit=300&view=${personView}`);
   selectedFaces = new Set([...selectedFaces].filter((id) => faces.some((f) => f.id === id)));
+  faces.forEach((f) => personFacesShown.set(f.id, f.confirmed));
   grid.textContent = '';
   const els = [];
   if (!faces.some((f) => f.id === faceAnchor)) faceAnchor = null;
   faces.forEach((face, index) => {
     const el = document.createElement('div');
-    el.className = `face${face.confirmed ? '' : ' auto'}${selectedFaces.has(face.id) ? ' selected' : ''}`;
-    el.title = face.path;
+    el.className = `face${face.confirmed || personView === 'rejected' ? '' : ' auto'}${personView === 'rejected' ? ' rejected' : ''}${selectedFaces.has(face.id) ? ' selected' : ''}`;
+    el.title = personView === 'rejected' ? `${face.path}\n${face.person ? `Now: ${face.person}${face.confirmed ? '' : ' (to verify)'}` : 'Now: unknown'}` : face.path;
     el.appendChild(makeCrop(face.id));
     el.addEventListener('click', (e) => {
       const anchorIndex = faceAnchor === null ? -1 : faces.findIndex((f) => f.id === faceAnchor);
@@ -3637,6 +3664,12 @@ document.getElementById('person-confirm').addEventListener('click', () => {
   if (ids) personAction({ action: 'confirm', faceIds: ids });
 });
 document.getElementById('person-reject').addEventListener('click', openReassignDialog);
+document.getElementById('person-restore').addEventListener('click', () => {
+  if (selectedFaces.size) personAction({ action: 'assign', faceIds: [...selectedFaces], personId: openPerson.id });
+});
+document.getElementById('person-forget').addEventListener('click', () => {
+  if (selectedFaces.size) personAction({ action: 'forget_rejection', faceIds: [...selectedFaces], personId: openPerson.id });
+});
 document.getElementById('person-show').addEventListener('click', () => {
   const name = openPerson.name;
   closePeopleDialog();
@@ -3908,12 +3941,36 @@ async function finishReassign(name) {
     error.textContent = `That is the same person (“${openPerson.name}”). Pick another name, or press Skip.`;
     return;
   }
+  const from = openPerson;
+  const ids = reassignFaceIds;
+  const confirmedIds = ids.filter((id) => personFacesShown.get(id));
   try {
-    await facesEdit({ action: 'unassign', faceIds: reassignFaceIds });
-    if (name) await facesEdit({ action: 'assign', faceIds: reassignFaceIds, name });
+    await facesEdit({ action: 'unassign', faceIds: ids });
+    if (name) await facesEdit({ action: 'assign', faceIds: ids, name });
     closeReassignDialog();
     await refreshPeopleDialog();
+    peopleDirty = true;
+    showUndo(`${ids.length} face${ids.length > 1 ? 's' : ''} removed from “${from.name}”${name ? ` and given to “${name}”` : ''}`, async () => {
+      await facesEdit({ action: 'restore', faceIds: ids, personId: from.id, confirmedIds });
+      await refreshPeopleDialog();
+    });
   } catch (e) { error.textContent = e.message; }
+}
+
+/* Undo toast */
+let undoTimer = null;
+function hideUndo() { clearTimeout(undoTimer); document.getElementById('undo-toast').classList.add('hidden'); }
+function showUndo(text, undo) {
+  clearTimeout(undoTimer);
+  document.getElementById('undo-text').textContent = text;
+  const btn = document.getElementById('undo-btn');
+  btn.disabled = false;
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try { await undo(); hideUndo(); } catch (e) { window.alert(e.message); hideUndo(); }
+  };
+  document.getElementById('undo-toast').classList.remove('hidden');
+  undoTimer = setTimeout(hideUndo, 10000);
 }
 document.getElementById('reassign-form').addEventListener('submit', (e) => {
   e.preventDefault();
