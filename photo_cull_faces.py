@@ -492,7 +492,7 @@ class FaceService:
         return result
 
     def faces_of(self, person_id: int, offset: int = 0, limit: int = 120, view: str = "all") -> list:
-        """Faces of a profile. view: 'all', 'accepted' (confirmed by the user) or 'rejected' (faces the
+        """Faces of a profile. view: 'all', 'candidates' (not yet checked by the user), 'accepted' (confirmed by the user) or 'rejected' (faces the
         user said are not this person; 'person' tells who they are now, if anybody)."""
         with self.db() as con:
             if view == "rejected":
@@ -504,7 +504,7 @@ class FaceService:
                 return [{"id": r[0], "path": r[1].replace("\\", "/"), "confirmed": bool(r[2]), "person": r[3]} for r in rows]
             rows = con.execute(
                 "SELECT id, path, confirmed FROM faces WHERE person_id = ? "
-                + ("AND confirmed = 1 " if view == "accepted" else "")
+                + ("AND confirmed = 1 " if view == "accepted" else "AND confirmed = 0 " if view == "candidates" else "")
                 + "ORDER BY confirmed ASC, score * w * h DESC LIMIT ? OFFSET ?", (person_id, limit, offset)
             ).fetchall()
         return [{"id": r[0], "path": r[1].replace("\\", "/"), "confirmed": bool(r[2])} for r in rows]

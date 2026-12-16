@@ -3568,7 +3568,7 @@ async function peoplePoll() {
 }
 
 const personFacesShown = new Map();   // face id -> confirmed, for the faces last listed (used by undo)
-let personView = 'all';       // 'all' | 'accepted' | 'rejected'
+let personView = 'candidates';   // 'candidates' | 'accepted' | 'rejected'
 
 function setPersonView(view) {
   personView = view;
@@ -3582,7 +3582,7 @@ function setPersonView(view) {
     ? 'Faces you said are not this person. Hover a face to see who it is now. Select faces to put them back or to stop excluding them.'
     : view === 'accepted'
       ? 'Faces you confirmed as this person. Select the wrong ones and press “Not this person…”.'
-      : 'Faces with a dashed border were matched automatically and still need your check. Click faces to select them.';
+      : 'Faces matched automatically that still need your check. Select them and press Confirm, or Not this person…; they then leave this list.';
 }
 document.querySelectorAll('.person-tab').forEach((t) => t.addEventListener('click', () => {
   if (!openPerson) return;
@@ -3593,7 +3593,7 @@ document.querySelectorAll('.person-tab').forEach((t) => t.addEventListener('clic
 }));
 
 function showPerson(person) {
-  if (!openPerson || openPerson.id !== person.id) setPersonView('all');
+  if (!openPerson || openPerson.id !== person.id) setPersonView('candidates');
   openPerson = person;
   selectedFaces = new Set();
   faceAnchor = null;

@@ -581,7 +581,7 @@ class ApiHandler:
     @cherrypy.tools.json_out()
     def faces_of(self, person="", offset="0", limit="120", view="all"):
         pid = self._int(person)
-        if pid is None or view not in ("all", "accepted", "rejected"):
+        if pid is None or view not in ("all", "candidates", "accepted", "rejected"):
             raise cherrypy.HTTPError(400, "Bad request")
         return self._faces().faces_of(pid, max(0, self._int(offset, 0)), max(1, min(500, self._int(limit, 120))), view)
 
@@ -1534,7 +1534,7 @@ class PhotoCullingApp:
                         <button id="person-delete" type="button">Delete profile</button>
                     </div>
                     <div class="person-tabs" role="tablist">
-                        <button type="button" class="person-tab active" data-view="all" role="tab">All</button>
+                        <button type="button" class="person-tab active" data-view="candidates" role="tab" title="Faces matched automatically that still need your check">Candidates</button>
                         <button type="button" class="person-tab" data-view="accepted" role="tab" title="Faces you confirmed as this person">Accepted</button>
                         <button type="button" class="person-tab" data-view="rejected" role="tab" title="Faces you said are not this person">Rejected</button>
                     </div>
@@ -1545,7 +1545,7 @@ class PhotoCullingApp:
                         <button id="person-restore" type="button" class="hidden" title="These faces are this person after all">It is this person</button>
                         <button id="person-forget" type="button" class="hidden" title="Stop excluding these faces: they may be matched to this person again">Forget rejection</button>
                     </div>
-                    <p id="person-hint" class="dialog-hint">Faces with a dashed border were matched automatically and still need your check. Click faces to select them.</p>
+                    <p id="person-hint" class="dialog-hint">Faces matched automatically that still need your check. Select them and press Confirm, or Not this person…; they then leave this list.</p>
                     <div id="person-faces" class="face-grid"></div>
                 </div>
             </div>
