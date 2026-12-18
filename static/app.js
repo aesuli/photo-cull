@@ -13,7 +13,7 @@ function debounce(func, wait) {
 const PREF_KEYS = [
   'showInfoOverlay', 'showRatingsOverlay', 'showExifOverlay', 'showGroupSeparators',
   'dateGroupingInterval', 'nameGroupingPrefixLength', 'includeSubdirectories',
-  'fitMode', 'theme', 'keyBindings',
+  'fitMode', 'theme', 'keyBindings', 'peopleSort',
 ];
 let prefs = {};
 let pendingPrefs = {};
@@ -3428,7 +3428,7 @@ function refreshPersonFilterOptions() {
   if (personFilter && !peopleList.some((p) => p.name === personFilter)) personFilter = '';
   personFilterSelect.textContent = '';
   personFilterSelect.add(new Option('Any person', ''));
-  peopleList.forEach((p) => personFilterSelect.add(new Option(`Person: ${p.name}`, p.name)));
+  sortedProfiles().forEach((p) => personFilterSelect.add(new Option(`Person: ${p.name}`, p.name)));
   personFilterSelect.value = personFilter;
   personFilterSelect.classList.toggle('hidden', peopleList.length === 0);
   const names = document.getElementById('people-names');
@@ -3483,10 +3483,30 @@ function makeCrop(id, className) {
   return img;
 }
 
+/* Profiles (in the People dialog and the person filter) are listed most popular first
+   (photos, then faces) by default, or by name. */
+const peopleSortSelect = document.getElementById('people-sort');
+const peopleSortMode = () => (prefGet('peopleSort') === 'name' ? 'name' : 'popular');
+
+function sortedProfiles() {
+  const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+  const list = peopleList.slice();
+  if (peopleSortMode() === 'name') return list.sort(byName);
+  return list.sort((a, b) => (b.photos - a.photos) || (b.faces - a.faces) || byName(a, b));
+}
+
+peopleSortSelect.addEventListener('change', () => {
+  prefSet('peopleSort', peopleSortSelect.value);
+  peopleSortSelect.blur();
+  renderProfiles();
+  refreshPersonFilterOptions();
+});
+
 function renderProfiles() {
   const list = document.getElementById('people-list');
   list.textContent = peopleList.length ? '' : 'No profiles yet. Name a group below to create one.';
-  for (const person of peopleList) {
+  peopleSortSelect.value = peopleSortMode();
+  for (const person of sortedProfiles()) {
     const row = document.createElement('div');
     row.className = 'person-row';
     if (person.sample) row.appendChild(makeCrop(person.sample));

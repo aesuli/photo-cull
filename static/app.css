@@ -1231,6 +1231,12 @@ input[type="color"] {
 }
 .dialog-panel.wide { width: min(920px, 96vw); }
 #people-modal h3 { margin: 16px 0 6px; font-size: 1rem; }
+.people-list-head { display: flex; align-items: center; gap: 10px; margin: 16px 0 6px; }
+#people-modal .people-list-head h3 { margin: 0; flex: 1; }
+#people-sort {
+  background: var(--bg-control); color: var(--fg-control);
+  border: 1px solid var(--border-control); border-radius: 4px; padding: 2px 6px;
+}
 #people-modal .hidden { display: none; }
 #people-progress-wrap { height: 8px; border-radius: 4px; background: var(--border-control); overflow: hidden; margin: 8px 0; }
 #people-progress-bar { height: 100%; width: 0; background: #58a6ff; transition: width 0.3s; }

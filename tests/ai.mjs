@@ -85,6 +85,16 @@ if (status.faces) {
   await ev(`document.getElementById('people-btn').click()`);
   check('people dialog lists profiles and groups', await waitFor(`document.querySelectorAll('.person-row').length===1 && document.querySelectorAll('.group-row').length===1 && document.getElementById('people-summary').textContent.includes('9 faces')`));
   check('profile shows its to-verify badge', await ev(`document.querySelector('.person-row .verify').textContent.includes('1')`));
+  await ev(`window.__savedPeople=peopleList; peopleList=[{id:91,name:'amy',faces:2,photos:2,toCheck:0},{id:92,name:'Zoe',faces:9,photos:5,toCheck:0},{id:93,name:'Bea',faces:3,photos:2,toCheck:0}]; renderProfiles(); 0`);
+  const profileNames = `[...document.querySelectorAll('#people-list .person-row .name')].map((e)=>e.textContent).join(',')`;
+  const filterNames = `[...document.getElementById('person-filter').options].slice(1).map((o)=>o.value).join(',')`;
+  await ev(`refreshPersonFilterOptions(); 0`);
+  check('profiles are sorted by popularity by default', await ev(`document.getElementById('people-sort').value==='popular'`) && await ev(profileNames) === 'Zoe,Bea,amy');
+  check('person filter follows the popularity order', await ev(filterNames) === 'Zoe,Bea,amy');
+  await ev(`{ const s=document.getElementById('people-sort'); s.value='name'; s.dispatchEvent(new Event('change')); } 0`);
+  check('profiles can be sorted by name', await ev(profileNames) === 'amy,Bea,Zoe' && await ev(`prefGet('peopleSort')==='name'`));
+  check('person filter follows the name order', await ev(filterNames) === 'amy,Bea,Zoe');
+  await ev(`{ const s=document.getElementById('people-sort'); s.value='popular'; s.dispatchEvent(new Event('change')); } peopleList=window.__savedPeople; renderProfiles(); refreshPersonFilterOptions(); 0`);
   await ev(`const r=document.querySelector('.group-row'); r.querySelector('input').value='Bob'; r.querySelector('button').click()`);
   check('assigning a group sends cluster and name', await waitFor(`window.__faceCalls.length===1`) && (await ev(`window.__faceCalls[0]`)).includes('"cluster":7') && (await ev(`window.__faceCalls[0]`)).includes('"name":"Bob"'));
   await ev(`document.querySelector('.person-row').click()`);

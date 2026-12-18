@@ -1518,7 +1518,13 @@ class PhotoCullingApp:
                         <button id="people-group-btn" type="button" title="Recompute the automatic matches and the groups of unknown faces">Regroup</button>
                     </div>
                     <p id="people-error" class="dialog-error"></p>
-                    <h3>Profiles</h3>
+                    <div class="people-list-head">
+                        <h3>Profiles</h3>
+                        <select id="people-sort" aria-label="Sort profiles">
+                            <option value="popular">Sort: Most photos</option>
+                            <option value="name">Sort: Name</option>
+                        </select>
+                    </div>
                     <div id="people-list"></div>
                     <h3>Groups to name</h3>
                     <p class="dialog-hint">Faces that look alike are grouped automatically. Type a name and press Assign to create (or extend) a profile; the other photos of that person are then found automatically and flagged “to verify”.</p>
