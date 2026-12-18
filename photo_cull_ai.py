@@ -581,7 +581,9 @@ class AIService:
         if key not in index:
             raise ValueError("This photo is not indexed yet")
         vec = matrix[index[key]].astype("float32")
-        return self._rank(vec / max(float(np.linalg.norm(vec)), 1e-12), allowed, limit, exclude=key)
+        # The photo itself leads the results, whatever the scope, so the list starts from it.
+        ranked = self._rank(vec / max(float(np.linalg.norm(vec)), 1e-12), allowed, limit - 1, exclude=key)
+        return [(key, 1.0)] + ranked
 
     # -- tag suggestions --
 

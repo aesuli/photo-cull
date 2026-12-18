@@ -100,11 +100,13 @@ class AITests(unittest.TestCase):
         self.assertEqual(calls, [1])
         self.assertEqual(self.ai.search_text("blue", None, 1)[0][0] in ("r1.jpg", "sub\\b1.jpg", "sub/b1.jpg"), True)
 
-    def test_similar_excludes_itself_and_ranks_same_colour_first(self):
+    def test_similar_puts_itself_first_then_ranks_same_colour_next(self):
         self._index()
         ranked = self.ai.search_similar("r1.jpg", None, 3)
-        self.assertEqual(ranked[0][0], "r2.jpg")
-        self.assertNotIn("r1.jpg", [k for k, _ in ranked])
+        self.assertEqual(len(ranked), 3)
+        self.assertEqual([k for k, _ in ranked][:2], ["r1.jpg", "r2.jpg"])
+        self.assertEqual([k for k, _ in ranked].count("r1.jpg"), 1)
+        self.assertEqual(self.ai.search_similar("r1.jpg", {"r2.jpg"}, 3)[0][0], "r1.jpg")
         with self.assertRaises(ValueError):
             self.ai.search_similar("missing.jpg", None, 3)
 
