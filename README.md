@@ -45,7 +45,14 @@ The AI edition adds a **Search** box, a **Similar** button and an **AI** dialog 
 - **Models**: *NLLB-CLIP SigLIP base* (default with a GPU; 200 languages, best quality) or *XLM-Roberta ViT-B/32* (default on CPU; lighter, about 100 languages). Both are open ONNX exports from the Immich project, run with ONNX Runtime (no PyTorch).
 - **GPU**: detected automatically (Windows: DirectML, any DirectX 12 GPU; Linux: CUDA 12 + cuDNN 9 must be installed, otherwise CPU; macOS: CoreML). Tick *Force CPU* in the dialog to disable it. As a rough guide, a mid-range GPU indexes ~50 photos/s, so 100k photos take about half an hour; a CPU is ~10x slower.
 
-To run the AI edition from source use `pip install -r requirements-ai.txt`; without those packages `photo_cull.py` behaves as the Lite edition. Build the executables with `build_windows_exe.bat [ai]`, `./build_linux.sh [ai]` or `./build_mac.sh [ai]`. The release workflow publishes both editions.
+> **Which edition runs from source?** There is no option to choose it: `python photo_cull.py` and `python photo_cull_portable.py` run as the AI edition when the AI packages are installed in the Python environment you use, and as the Lite edition otherwise.
+>
+> - AI: `pip install -r requirements-ai.txt`
+> - Lite: `pip install -r requirements.txt` only
+>
+> If the top bar shows the **Search** box, you are running the AI edition.
+
+Executables are built as Lite unless you pass `ai`. Build them with `build_windows_exe.bat [ai]`, `./build_linux.sh [ai]` or `./build_mac.sh [ai]`. The release workflow publishes both editions.
 
 ### Typical workflow
 
@@ -90,8 +97,11 @@ To run from source, follow this steps:
 * Install dependencies
 
   ```bash
-  pip install -r requirements.txt
+  pip install -r requirements.txt      # Lite edition
+  pip install -r requirements-ai.txt   # or: AI edition (includes the Lite requirements)
   ```
+
+  The installed packages decide which edition runs, see [Editions](#editions-lite-and-ai).
 
 * Run from Python script (direct server mode)
 
