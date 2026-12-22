@@ -6,6 +6,17 @@ import os
 import sys
 from PyInstaller.utils.hooks import collect_all
 
+# The launcher windows need tkinter. PyInstaller only warns when it is missing,
+# and the resulting executable crashes at startup, so stop the build instead.
+try:
+    import tkinter  # noqa: F401
+except ImportError as exc:
+    raise SystemExit(
+        f'Cannot build: tkinter is not usable in {sys.executable} ({exc}).\n'
+        'On Linux install it first, e.g. "sudo apt install python3-tk" (Debian/Ubuntu) '
+        'or "sudo dnf install python3-tkinter" (Fedora).'
+    )
+
 ai = os.environ.get('PHOTOCULL_EDITION', 'lite').lower() == 'ai'
 app_name = 'PhotoCull-AI' if ai else 'PhotoCull'
 

@@ -11,6 +11,16 @@ if ! command -v python3 &> /dev/null; then
   exit 1
 fi
 
+# Many distributions ship tkinter separately; without it the executable cannot start.
+if ! python3 -c "import tkinter" &> /dev/null; then
+  echo "tkinter is not available in $(command -v python3). Install it and run this script again:"
+  echo "  Debian/Ubuntu:  sudo apt install python3-tk"
+  echo "  Fedora:         sudo dnf install python3-tkinter"
+  echo "  Arch:           sudo pacman -S tk"
+  echo "  pyenv:          install the Tk development files (e.g. tk-dev), then reinstall this Python"
+  exit 1
+fi
+
 if [ "$1" = "ai" ]; then
   export PHOTOCULL_EDITION=ai
   REQS="requirements-ai.txt"

@@ -165,7 +165,7 @@ build_windows_exe.bat
 
 Output: `dist\PhotoCull.exe`
 
-**Linux:**
+**Linux** (requires tkinter, e.g. `sudo apt install python3-tk` on Debian/Ubuntu):
 
 ```bash
 bash build_linux.sh
