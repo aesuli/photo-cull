@@ -5,3 +5,8 @@ __pycache__
 /build
 /dist
 /tests/__pycache__
+/.env
+/photo/*
+!/photo/.gitkeep
+/data/*
+!/data/.gitkeep

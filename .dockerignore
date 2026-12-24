@@ -1,0 +1,9 @@
+# Only what the Dockerfile copies.
+*
+!requirements.txt
+!requirements-ai.txt
+!photo_cull.py
+!photo_cull_ai.py
+!photo_cull_faces.py
+!photo_cull_watch.py
+!static

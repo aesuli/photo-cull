@@ -43,7 +43,7 @@ The AI edition adds a **Search** box, a **Similar** button and an **AI** dialog 
 - **People (face recognition)**: *Manage ▾ → People…* opens the face dialog (Tags… and AI index… live in the same menu). *Detect faces* finds every face in the library (YuNet) and computes a 128-number signature for each (SFace), both from the OpenCV model zoo (Apache-2.0, ~40 MB downloaded on first use, run on the CPU, a few photos per second per core). Similar faces are put into **groups**; type a name next to a group and press *Assign* to create a **profile**. Every other face resembling a profile's confirmed faces is assigned to it automatically and flagged *to verify* (dashed border in the profile view), where you can *Confirm* or press *Not this person…* (that face is never matched to that profile again; you are then asked who it is, or can *Skip*); an *Undo* toast appears for a few seconds. A profile has **Candidates / Accepted / Rejected** tabs: *Candidates* are the faces still to check (confirming or rejecting a face moves it out of the list), *Accepted* lists the faces you confirmed (to catch wrong ones), *Rejected* lists the faces you excluded, where you can pick *It is this person* or *Forget rejection*. Profiles can be renamed, merged and deleted, and are listed by number of photos (most first) or by name; the **Person** filter follows the same order. Recognised people show as chips on the photos, and the **Person** filter in the top bar (or *Show photos* in a profile) lists a person's photos. To identify people without opening the dialog, select photos in the grid and press **Identify faces** (Shift+P). With a single photo you see its faces, numbered on the photo, click the one to name, or *Remove* a wrong name. If the person is in the photo but no face shows (seen from behind, face covered), type the name and press *Add without a face*; it appears as a removable chip (×) in the same dialog, works with several photos selected too, and other faces in the photo are ignored. With a single photo you can also name or remove faces; with several photos, the face that looks most like that person (the largest one, for a new person) is confirmed in each. Faces are stored in `.ratings.db` and small face thumbnails in `.faces/`.
 - **Indexing**: open the *AI* dialog and start the index. The first time, the model is downloaded into `<data dir>/.models/`. Indexing runs in the background, can be stopped, and later runs only process new or changed photos. Vectors are stored in `.ratings.db`.
 - **Models**: *NLLB-CLIP SigLIP base* (default with a GPU; 200 languages, best quality) or *XLM-Roberta ViT-B/32* (default on CPU; lighter, about 100 languages). Both are open ONNX exports from the Immich project, run with ONNX Runtime (no PyTorch).
-- **GPU**: detected automatically (Windows: DirectML, any DirectX 12 GPU; Linux: CUDA 12 + cuDNN 9 must be installed, otherwise CPU; macOS: CoreML). Tick *Force CPU* in the dialog to disable it. As a rough guide, a mid-range GPU indexes ~50 photos/s, so 100k photos take about half an hour; a CPU is ~10x slower.
+- **GPU**: detected automatically (Windows: DirectML, any DirectX 12 GPU; Linux: CUDA 13 + cuDNN 9 must be installed, otherwise CPU; macOS: CoreML). Tick *Force CPU* in the dialog to disable it. As a rough guide, a mid-range GPU indexes ~50 photos/s, so 100k photos take about half an hour; a CPU is ~10x slower.
 
 > **Which edition runs from source?** There is no option to choose it: `python photo_cull.py` and `python photo_cull_portable.py` run as the AI edition when the AI packages are installed in the Python environment you use, and as the Lite edition otherwise.
 >
@@ -162,6 +162,32 @@ To run from source, follow this steps:
     ```bash
     python photo_cull_portable.py "D:/Pictures" --data-dir "D:/PhotoCullData" --port 13000
     ```
+
+## Running with Docker
+
+Put your photos in the `photo` folder of this repository, start Photo Cull and open `http://127.0.0.1:12653`:
+
+```bash
+docker compose up -d --build
+```
+
+Optional settings, in a `.env` file next to `docker-compose.yml`:
+
+- `PHOTO_DIR`: another folder with your photos, e.g. `D:/Pictures` (default: `./photo`).
+- `PORT`: port on the host (default: `12653`).
+- `EDITION`: `ai` (default) or `lite`. Run the command above again after changing it.
+
+The AI edition runs on the CPU by default. To use an NVIDIA GPU, start it with:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+```
+
+This needs a driver that supports CUDA 13 (version 580 or later) and, on Linux, the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html); on Windows, Docker Desktop with the WSL 2 backend. The image is several GB larger. The *AI* dialog shows the device in use. Other GPUs are not supported in Docker.
+
+The photo folder is mounted read-only. Ratings, tags, thumbnails and models are kept in the `data` folder of this repository. Don't run another copy of Photo Cull on that folder while the container is running.
+
+The port is published on `127.0.0.1` only, because Photo Cull has no login. The app runs in the container as the user who owns the `data` folder, normally you, so that user must be able to read the photos. With Docker Desktop, changes made to the photo folder on the host may not be detected live; reload the page to see them.
 
 ## Build portable executable
 

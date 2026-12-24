@@ -1,0 +1,15 @@
+# Runs the AI edition on an NVIDIA GPU. Use it together with the main file:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+services:
+  photo-cull:
+    build:
+      args:
+        GPU: "1"
+    image: photo-cull:${EDITION:-ai}-gpu
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

@@ -2,7 +2,7 @@
 # opencv-python-headless provides the face detector and recogniser (cv2.FaceDetectorYN / FaceRecognizerSF).
 # onnxruntime is picked per platform so that a GPU is used when there is one:
 #   Windows: DirectML (any DirectX 12 GPU: NVIDIA, AMD, Intel, no extra install needed)
-#   Linux:   CUDA (needs the NVIDIA CUDA 12 + cuDNN 9 libraries installed; falls back to CPU)
+#   Linux:   CUDA (needs the NVIDIA CUDA 13 + cuDNN 9 libraries installed; falls back to CPU)
 #   macOS:   CoreML (Apple GPU / Neural Engine)
 -r requirements.txt
 numpy

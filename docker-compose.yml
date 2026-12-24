@@ -1,0 +1,28 @@
+# Settings are read from the environment or from a .env file next to this one:
+#   PHOTO_DIR  folder with your photos (default: ./photo)
+#   PORT       port on the host (default: 12653)
+#   EDITION    ai (default) or lite; rebuild after changing it
+services:
+  photo-cull:
+    build:
+      context: .
+      args:
+        EDITION: ${EDITION:-ai}
+    image: photo-cull:${EDITION:-ai}
+    ports:
+      # Reachable from this computer only: the app has no login.
+      - "127.0.0.1:${PORT:-12653}:12121"
+    volumes:
+      - type: bind
+        source: ${PHOTO_DIR:-./photo}
+        target: /photos
+        read_only: true
+        bind:
+          create_host_path: false
+      # Ratings, tags, thumbnails and models.
+      - type: bind
+        source: ./data
+        target: /data
+        bind:
+          create_host_path: false
+    restart: unless-stopped
