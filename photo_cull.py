@@ -15,8 +15,10 @@ Requirements
 """
 
 import io
+import json
 import os
 import re
+import secrets
 import sqlite3
 import sys
 import threading
@@ -146,8 +148,10 @@ class ApiHandler:
     @cherrypy.tools.json_out()
     def images(self, dir="", load_id="", recursive=""):
         """Return image files in *dir* (relative to base_dir).
-        Each item: {name, path, date, time, exif, rating}
+        Each item: {name, path, date, time, exif, rating, others?}: `rating` is the current
+        profile's, `others` is [sum, count] of the other profiles' ratings, if there are any.
         """
+        user_id = self._user()
         load_id = str(load_id or "").strip()
         try:
             abs_dir = safe_join(self._app.base_dir, dir)
@@ -188,7 +192,8 @@ class ApiHandler:
                 total=total_images,
                 done=False,
             )
-            bulk_ratings = self._app._get_all_ratings()
+            bulk_ratings = self._app._get_all_ratings(user_id)
+            bulk_others = self._app._get_other_ratings(user_id)
             bulk_metadata = self._app._get_all_image_metadata()
             bulk_tags = self._app._get_all_image_tags()
             bulk_people = self._app._get_all_image_people()
@@ -197,7 +202,7 @@ class ApiHandler:
                 if meta is None:
                     fallback_date, fallback_time = self._app._file_modified_metadata(Path(abs_str))
                     meta = (fallback_date, fallback_time, "", 0)
-                result.append({
+                item = {
                     "name": name,
                     "path": key.replace("\\", "/"),
                     "date": meta[0],
@@ -207,7 +212,10 @@ class ApiHandler:
                     "rating": bulk_ratings.get(key, ""),
                     "tags": bulk_tags.get(key, []),
                     "people": bulk_people.get(key, []),
-                })
+                }
+                if key in bulk_others:
+                    item["others"] = bulk_others[key]
+                result.append(item)
         except Exception as exc:
             self._app._set_load_progress(
                 load_id,
@@ -250,9 +258,10 @@ class ApiHandler:
     @cherrypy.tools.json_in()
     @cherrypy.tools.json_out()
     def rate(self):
-        """Set a rating for one or more images.
+        """Set the current profile's rating for one or more images.
         Payload: {"paths": ["relative/path.jpg", ...], "rating": "1".."5" or ""}
         """
+        user_id = self._user()
         payload = cherrypy.request.json or {}
         paths = payload.get("paths", [])
         rating = str(payload.get("rating", "")).strip()
@@ -275,9 +284,9 @@ class ApiHandler:
                 continue
 
             if rating == "":
-                self._app._clear_rating(abs_path)
+                self._app._clear_rating(user_id, abs_path)
             else:
-                self._app._set_rating(abs_path, rating)
+                self._app._set_rating(user_id, abs_path, rating)
             updated += 1
 
         return {"ok": True, "updated": updated, "rating": rating}
@@ -285,14 +294,15 @@ class ApiHandler:
     @cherrypy.expose
     @cherrypy.tools.json_out()
     def settings(self):
-        """Return all persisted UI settings as {key: string}."""
-        return self._app._get_settings()
+        """Return the current profile's UI settings as {key: string}."""
+        return self._app._get_user_settings(self._user())
 
     @cherrypy.expose
     @cherrypy.tools.json_in()
     @cherrypy.tools.json_out()
     def settings_save(self):
-        """Persist UI settings. Payload: {"values": {key: string, ...}}."""
+        """Persist the current profile's UI settings. Payload: {"values": {key: string, ...}}."""
+        user_id = self._user()
         payload = cherrypy.request.json or {}
         values = payload.get("values", {})
         if not isinstance(values, dict) or len(values) > 64:
@@ -304,7 +314,7 @@ class ApiHandler:
             if not 0 < len(key) <= 64 or len(value) > 65536:
                 raise cherrypy.HTTPError(400, "Setting too large")
             clean[key] = value
-        self._app._save_settings(clean)
+        self._app._save_user_settings(user_id, clean)
         return {"ok": True}
 
     @cherrypy.expose
@@ -369,6 +379,58 @@ class ApiHandler:
                 keys.append(self._app._rating_key(abs_path))
         self._app._apply_tag(keys, tag, mode == "add")
         return {"ok": True, "updated": len(keys), "tag": tag, "mode": mode}
+
+    # ── Profiles ────────────────────────────────────────────────────────────────────────────────
+
+    def _user(self) -> int:
+        """Profile the page is working as. Each page names it in a header, so two tabs can use
+        different profiles. There are no passwords: this separates ratings, it does not protect them."""
+        # The same URL answers differently for each profile, so browsers must not reuse answers.
+        cherrypy.response.headers["Cache-Control"] = "no-store"
+        ids = {p["id"] for p in self._app._list_profiles()}
+        header = cherrypy.request.headers.get("X-Photo-Cull-Profile", "")
+        if not header:
+            if len(ids) == 1:
+                return next(iter(ids))
+            raise cherrypy.HTTPError(400, "Choose a profile first")
+        user_id = self._int(header, -1)
+        if user_id not in ids:
+            raise cherrypy.HTTPError(401, "This profile no longer exists")
+        return user_id
+
+    @cherrypy.expose
+    @cherrypy.tools.json_out()
+    def profiles(self):
+        """All profiles, oldest first: [{id, name, ratings}] (ratings = number of rated photos)."""
+        return self._app._list_profiles(count_ratings=True)
+
+    @cherrypy.expose
+    @cherrypy.tools.json_in()
+    @cherrypy.tools.json_out()
+    def profile_save(self):
+        """Create a profile, or rename one. Payload: {name, id?}. Returns {id, profiles}."""
+        payload = cherrypy.request.json or {}
+        name = " ".join(str(payload.get("name", "")).split())
+        if not 0 < len(name) <= 40:
+            raise cherrypy.HTTPError(400, "Profile name must be 1-40 characters")
+        user_id = payload.get("id")
+        try:
+            user_id = self._app._save_profile(name, None if user_id is None else self._int(user_id, -1))
+        except ValueError as exc:
+            raise cherrypy.HTTPError(409, str(exc))
+        return {"id": user_id, "profiles": self._app._list_profiles(count_ratings=True)}
+
+    @cherrypy.expose
+    @cherrypy.tools.json_in()
+    @cherrypy.tools.json_out()
+    def profile_delete(self):
+        """Delete a profile with its ratings and settings. Payload: {id}."""
+        payload = cherrypy.request.json or {}
+        try:
+            self._app._delete_profile(self._int(payload.get("id"), -1))
+        except ValueError as exc:
+            raise cherrypy.HTTPError(409, str(exc))
+        return {"ok": True, "profiles": self._app._list_profiles(count_ratings=True)}
 
     # ── AI features (only when photo_cull_ai is bundled) ─────────────────────────────────────────
 
@@ -441,6 +503,7 @@ class ApiHandler:
     def ai_search(self, q="", dir="", recursive="", limit="300"):
         """Free-text search over indexed photos; items like /api/images plus a `score`, best first."""
         ai = self._ai()
+        user_id = self._user()
         q = str(q).strip()
         if not q or len(q) > 300:
             raise cherrypy.HTTPError(400, "Query must be 1-300 characters")
@@ -453,13 +516,14 @@ class ApiHandler:
             ranked = ai.search_text(q, allowed, limit)
         except ValueError as exc:
             raise cherrypy.HTTPError(409, str(exc))
-        return self._app._items_for_ranked(ranked)
+        return self._app._items_for_ranked(ranked, user_id)
 
     @cherrypy.expose
     @cherrypy.tools.json_out()
     def ai_similar(self, path="", dir="", recursive="", limit="300"):
         """Photos most similar to `path`, best first."""
         ai = self._ai()
+        user_id = self._user()
         try:
             key = self._app._rating_key(safe_join(self._app.base_dir, path))
             limit = max(1, min(2000, int(limit)))
@@ -470,13 +534,14 @@ class ApiHandler:
             ranked = ai.search_similar(key, allowed, limit)
         except ValueError as exc:
             raise cherrypy.HTTPError(409, str(exc))
-        return self._app._items_for_ranked(ranked)
+        return self._app._items_for_ranked(ranked, user_id)
 
     @cherrypy.expose
     @cherrypy.tools.json_out()
     def ai_suggest(self, tag="", dir="", recursive="", limit="300"):
         """Photos likely to deserve `tag`, learned from the photos that already have it."""
         ai = self._ai()
+        user_id = self._user()
         tag = str(tag).strip()
         if not self._app._tag_exists(tag):
             raise cherrypy.HTTPError(404, "Unknown tag")
@@ -489,7 +554,7 @@ class ApiHandler:
             ranked = ai.suggest_tag(tag, allowed, limit)
         except ValueError as exc:
             raise cherrypy.HTTPError(409, str(exc))
-        return self._app._items_for_ranked(ranked)
+        return self._app._items_for_ranked(ranked, user_id)
 
     @cherrypy.expose
     @cherrypy.tools.json_out()
@@ -780,10 +845,6 @@ class PhotoCullingApp:
         with self._connect() as con:
             con.execute("PRAGMA journal_mode = WAL")
             con.execute(
-                "CREATE TABLE IF NOT EXISTS ratings "
-                "(path TEXT PRIMARY KEY, rating TEXT NOT NULL)"
-            )
-            con.execute(
                 "CREATE TABLE IF NOT EXISTS image_metadata "
                 "(path TEXT PRIMARY KEY, date TEXT NOT NULL DEFAULT '', "
                 "time TEXT NOT NULL DEFAULT '', exif TEXT NOT NULL DEFAULT '')"
@@ -812,8 +873,129 @@ class PhotoCullingApp:
                 "CREATE TABLE IF NOT EXISTS settings "
                 "(key TEXT PRIMARY KEY, value TEXT NOT NULL)"
             )
+        self._init_profiles()
+
+    def _init_profiles(self):
+        """Create the per-profile tables. A database from before profiles existed is converted: its
+        ratings and UI settings go to the first profile, and a copy of the file is kept."""
+        con = self._connect()
+        try:
+            columns = {row[1] for row in con.execute("PRAGMA table_info(ratings)")}
+            legacy = bool(columns) and "user_id" not in columns
+            if legacy and con.execute("SELECT 1 FROM ratings LIMIT 1").fetchone():
+                self._backup_db(con)
+            con.isolation_level = None      # explicit transaction: all of the conversion or nothing
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                con.execute(
+                    "CREATE TABLE IF NOT EXISTS users "
+                    "(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, "
+                    "position INTEGER NOT NULL)"
+                )
+                con.execute(
+                    "CREATE TABLE IF NOT EXISTS user_settings "
+                    "(user_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, "
+                    "PRIMARY KEY (user_id, key))"
+                )
+                first = con.execute("SELECT id FROM users ORDER BY position LIMIT 1").fetchone()
+                user_id = first[0] if first else self._insert_profile(con, "Default")
+                if legacy:
+                    con.execute("ALTER TABLE ratings RENAME TO ratings_old")
+                con.execute(
+                    "CREATE TABLE IF NOT EXISTS ratings "
+                    "(user_id INTEGER NOT NULL, path TEXT NOT NULL, rating TEXT NOT NULL, "
+                    "PRIMARY KEY (user_id, path)) WITHOUT ROWID"
+                )
+                if legacy:
+                    con.execute(
+                        "INSERT INTO ratings (user_id, path, rating) SELECT ?, path, rating FROM ratings_old",
+                        (user_id,),
+                    )
+                    con.execute("DROP TABLE ratings_old")
+                    # "ai.*" settings describe the shared index and stay in `settings`.
+                    con.execute(
+                        "INSERT INTO user_settings (user_id, key, value) "
+                        "SELECT ?, key, value FROM settings WHERE key NOT LIKE 'ai.%'", (user_id,)
+                    )
+                    con.execute("DELETE FROM settings WHERE key NOT LIKE 'ai.%'")
+                con.execute("COMMIT")
+            except BaseException:
+                con.execute("ROLLBACK")
+                raise
+        finally:
+            con.close()
+
+    def _backup_db(self, con):
+        """Copy the database next to itself; an existing copy is never overwritten."""
+        target = self.data_dir / ".ratings.before-profiles.db"
+        if target.exists():
+            return
+        partial = self.data_dir / ".ratings.before-profiles.tmp"
+        copy = sqlite3.connect(partial)
+        try:
+            con.backup(copy)
+        finally:
+            copy.close()
+        partial.replace(target)
+
+    @staticmethod
+    def _insert_profile(con, name: str) -> int:
+        # Random ids: a browser that remembers a profile of one library must not match another
+        # library's profile by accident. 48 bits are exact in JavaScript.
+        user_id = secrets.randbelow(2 ** 48) + 1
+        con.execute(
+            "INSERT INTO users (id, name, position) "
+            "VALUES (?, ?, (SELECT COALESCE(MAX(position), -1) + 1 FROM users))", (user_id, name)
+        )
+        return user_id
+
+    def _list_profiles(self, count_ratings: bool = False) -> list[dict]:
+        with self._connect() as con:
+            rows = con.execute("SELECT id, name FROM users ORDER BY position").fetchall()
+            if not count_ratings:
+                return [{"id": i, "name": n} for i, n in rows]
+            counts = dict(con.execute("SELECT user_id, COUNT(*) FROM ratings GROUP BY user_id").fetchall())
+        return [{"id": i, "name": n, "ratings": counts.get(i, 0)} for i, n in rows]
+
+    def _save_profile(self, name: str, user_id: int | None = None) -> int:
+        """Create a profile (user_id None) or rename one; returns its id."""
+        try:
+            with self._connect() as con:
+                if user_id is None:
+                    return self._insert_profile(con, name)
+                if not con.execute("UPDATE users SET name = ? WHERE id = ?", (name, user_id)).rowcount:
+                    raise ValueError("Unknown profile")
+                return user_id
+        except sqlite3.IntegrityError:
+            raise ValueError(f"Profile '{name}' already exists") from None
+
+    def _delete_profile(self, user_id: int):
+        with self._connect() as con:
+            con.execute("BEGIN IMMEDIATE")      # the "last profile" check must hold until the delete
+            ids = [r[0] for r in con.execute("SELECT id FROM users")]
+            if user_id not in ids:
+                raise ValueError("Unknown profile")
+            if len(ids) == 1:
+                raise ValueError("The last profile cannot be deleted")
+            con.execute("DELETE FROM ratings WHERE user_id = ?", (user_id,))
+            con.execute("DELETE FROM user_settings WHERE user_id = ?", (user_id,))
+            con.execute("DELETE FROM users WHERE id = ?", (user_id,))
+
+    def _get_user_settings(self, user_id: int) -> dict:
+        with self._connect() as con:
+            return dict(con.execute(
+                "SELECT key, value FROM user_settings WHERE user_id = ?", (user_id,)).fetchall())
+
+    def _save_user_settings(self, user_id: int, values: dict):
+        with self._connect() as con:
+            con.executemany(
+                "INSERT INTO user_settings (user_id, key, value) VALUES (?, ?, ?) "
+                "ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value",
+                [(user_id, k, v) for k, v in values.items()],
+            )
 
     def _get_settings(self) -> dict:
+        """Settings of the whole library (AI model, ...), shared by all profiles."""
         with self._connect() as con:
             return dict(con.execute("SELECT key, value FROM settings").fetchall())
 
@@ -825,9 +1007,18 @@ class PhotoCullingApp:
                 list(values.items()),
             )
 
-    def _get_all_ratings(self) -> dict:
+    def _get_all_ratings(self, user_id: int) -> dict:
         with self._connect() as con:
-            return dict(con.execute("SELECT path, rating FROM ratings").fetchall())
+            return dict(con.execute(
+                "SELECT path, rating FROM ratings WHERE user_id = ?", (user_id,)).fetchall())
+
+    def _get_other_ratings(self, user_id: int) -> dict:
+        """{path: [sum, count]} of the ratings given by the other profiles."""
+        with self._connect() as con:
+            rows = con.execute(
+                "SELECT path, SUM(CAST(rating AS INTEGER)), COUNT(*) FROM ratings "
+                "WHERE user_id <> ? GROUP BY path", (user_id,)).fetchall()
+        return {path: [total, count] for path, total, count in rows}
 
     def _get_all_image_metadata(self) -> dict:
         with self._connect() as con:
@@ -870,6 +1061,7 @@ class PhotoCullingApp:
                 if cur.rowcount:
                     con.execute("UPDATE image_tags SET tag = ? WHERE tag = ?", (name, old_name))
                     con.execute("UPDATE tag_rejections SET tag = ? WHERE tag = ?", (name, old_name))
+                    self._rename_tag_shortcuts(con, old_name, name)
                     return
             exists = con.execute("SELECT 1 FROM tags WHERE name = ?", (name,)).fetchone()
             if exists:
@@ -879,6 +1071,20 @@ class PhotoCullingApp:
                 con.execute(
                     "INSERT INTO tags (name, color, position) VALUES (?, ?, ?)", (name, color, pos)
                 )
+
+    @staticmethod
+    def _rename_tag_shortcuts(con, old_name: str, name: str):
+        """Tags are shared but shortcuts are per profile: keep every profile's key on the renamed tag."""
+        for user_id, value in con.execute(
+                "SELECT user_id, value FROM user_settings WHERE key = 'keyBindings'").fetchall():
+            try:
+                bindings = json.loads(value)
+            except ValueError:
+                continue
+            if isinstance(bindings, dict) and f"tag:{old_name}" in bindings:
+                bindings[f"tag:{name}"] = bindings.pop(f"tag:{old_name}")
+                con.execute("UPDATE user_settings SET value = ? WHERE user_id = ? AND key = 'keyBindings'",
+                            (json.dumps(bindings), user_id))
 
     def _delete_tag(self, name: str):
         with self._connect() as con:
@@ -902,9 +1108,10 @@ class PhotoCullingApp:
                     [(k, tag) for k in keys],
                 )
 
-    def _items_for_ranked(self, ranked: list) -> list:
+    def _items_for_ranked(self, ranked: list, user_id: int) -> list:
         """Build /api/images-style items for [(key, score), ...], dropping files that vanished."""
-        ratings = self._get_all_ratings()
+        ratings = self._get_all_ratings(user_id)
+        others = self._get_other_ratings(user_id)
         metadata = self._get_all_image_metadata()
         tags = self._get_all_image_tags()
         people = self._get_all_image_people()
@@ -917,39 +1124,34 @@ class PhotoCullingApp:
             if meta is None:
                 date, time_ = self._file_modified_metadata(abs_path)
                 meta = (date, time_, "", 0)
-            items.append({
+            item = {
                 "name": abs_path.name, "path": key.replace("\\", "/"),
                 "date": meta[0], "time": meta[1], "exif": meta[2], "mtime": meta[3],
                 "rating": ratings.get(key, ""), "tags": tags.get(key, []),
                 "people": people.get(key, []), "score": round(score, 4),
-            })
+            }
+            if key in others:
+                item["others"] = others[key]
+            items.append(item)
         return items
 
     def _rating_key(self, abs_path: Path) -> str:
         """Return a key relative to the base_dir."""
         return str(abs_path.relative_to(self.base_dir))
 
-    def _get_rating(self, abs_path: Path) -> str:
-        key = self._rating_key(abs_path)
-        with self._connect() as con:
-            row = con.execute(
-                "SELECT rating FROM ratings WHERE path = ?", (key,)
-            ).fetchone()
-        return row[0] if row else ""
-
-    def _set_rating(self, abs_path: Path, rating: str):
+    def _set_rating(self, user_id: int, abs_path: Path, rating: str):
         key = self._rating_key(abs_path)
         with self._connect() as con:
             con.execute(
-                "INSERT INTO ratings (path, rating) VALUES (?, ?) "
-                "ON CONFLICT(path) DO UPDATE SET rating = excluded.rating",
-                (key, rating),
+                "INSERT INTO ratings (user_id, path, rating) VALUES (?, ?, ?) "
+                "ON CONFLICT(user_id, path) DO UPDATE SET rating = excluded.rating",
+                (user_id, key, rating),
             )
 
-    def _clear_rating(self, abs_path: Path):
+    def _clear_rating(self, user_id: int, abs_path: Path):
         key = self._rating_key(abs_path)
         with self._connect() as con:
-            con.execute("DELETE FROM ratings WHERE path = ?", (key,))
+            con.execute("DELETE FROM ratings WHERE user_id = ? AND path = ?", (user_id, key))
 
     def _file_modified_metadata(self, abs_path: Path):
         """Return (date, time) derived from file modification timestamp."""
@@ -1322,11 +1524,19 @@ class PhotoCullingApp:
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Photo Cull</title>
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
+  <div id="m-bar">
+    <button id="m-folders" class="when-browsing" type="button" aria-label="Folders">&#9776;</button>
+    <button id="m-clear" class="when-selecting" type="button" aria-label="Clear the selection">&#10005;</button>
+    <span id="m-title" aria-live="polite"></span>
+    <button id="m-refresh" type="button" aria-label="View out of date: refresh">&#8635;</button>
+    <button id="m-options" class="when-browsing" type="button">Options</button>
+    <button id="m-all" class="when-selecting" type="button">Select all</button>
+  </div>
   <header id="header">
     <h1>Photo Cull</h1>
         <span id="photo-stats" aria-live="polite">
@@ -1339,6 +1549,7 @@ class PhotoCullingApp:
         <button id="fit-toggle" title="Toggle fill / fit image mode">View: Fill</button>
         <button id="info-toggle" title="Toggle image info overlay">Info: Off</button>
         <button id="rating-toggle" title="Toggle image ratings overlay">Ratings: Off</button>
+        <button id="average-toggle" class="hidden" title="Show the average rating of all profiles next to yours">Average: Off</button>
     </div>
     <div class="hgroup" role="group" aria-label="Order and grouping">
         <button id="directory-scope-toggle" title="Include subdirectories (A)">Scope: Current folder</button>
@@ -1384,8 +1595,10 @@ class PhotoCullingApp:
                 <button id="tags-btn" role="menuitem" title="Manage tags">Tags&hellip;</button>
                 <button id="people-btn" role="menuitem" class="hidden" title="Face recognition and people profiles">People&hellip;</button>
                 <button id="ai-btn" role="menuitem" class="hidden" title="AI index and settings">AI index&hellip;</button>
+                <button id="profiles-btn" role="menuitem" title="Profiles: each one has its own ratings and settings">Profiles&hellip;</button>
             </div>
         </div>
+        <button id="profile-current" class="hidden" title="Switch profile"></button>
         <button id="theme-toggle" title="Cycle theme: light, dark, system">Theme: System</button>
         <button id="help-toggle" title="Show help and shortcuts">?</button>
         <button id="sidebar-toggle" title="Toggle directory tree">Directories &#9776;</button>
@@ -1421,11 +1634,16 @@ class PhotoCullingApp:
             </div>
             <div class="cell-info-bottom">
                 <span id="fullpage-rating" class="cell-info-chip rating"></span>
+                <span id="fullpage-average" class="cell-info-chip average"></span>
                 <span id="fullpage-tags" class="cell-tags"></span>
             </div>
     </div>
         <span id="fullpage-counter" class="cell-info-chip"></span>
   </div>
+  <div id="m-actions" role="group" aria-label="Rating and actions"><button id="m-more" type="button">More</button></div>
+  <button id="m-viewer-close" type="button" aria-label="Close the photo">&#10005;</button>
+  <div id="m-backdrop"></div>
+  <div id="m-sheet" role="dialog" aria-label="Tags and actions"></div>
     <div id="help-modal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="help-title">
         <div id="help-panel">
             <div id="help-brand">
@@ -1469,6 +1687,23 @@ class PhotoCullingApp:
                 </form>
                 <p id="tags-error" class="dialog-error"></p>
                 <p class="dialog-hint">Click a tag's key button to assign a shortcut that toggles it on the selected images.</p>
+            </div>
+        </div>
+    </div>
+    <div id="profiles-modal" class="dialog-modal hidden" role="dialog" aria-modal="true" aria-labelledby="profiles-title">
+        <div class="dialog-panel">
+            <div class="dialog-head">
+                <h2 id="profiles-title">Profiles</h2>
+                <button id="profiles-close" type="button">Close</button>
+            </div>
+            <div class="dialog-body">
+                <div id="profiles-list"></div>
+                <form id="profile-add-form">
+                    <input id="profile-add-name" type="text" maxlength="40" placeholder="New profile name" autocomplete="off">
+                    <button type="submit">Add</button>
+                </form>
+                <p id="profiles-error" class="dialog-error"></p>
+                <p class="dialog-hint">Each profile has its own ratings, shortcuts and view preferences. Tags and people are shared. Profiles have no password: anyone who can open Photo Cull can use any of them.</p>
             </div>
         </div>
     </div>

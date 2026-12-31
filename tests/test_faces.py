@@ -246,7 +246,7 @@ class FaceTests(unittest.TestCase):
         api = self.app.api
         self.assertEqual(api.faces_status()["faces"], 12)
         self.assertEqual(len(api.faces_groups()), 2)
-        items = self.app._items_for_ranked([(self._path_of(face_id), 0.5)])
+        items = self.app._items_for_ranked([(self._path_of(face_id), 0.5)], self.app._list_profiles()[0]["id"])
         self.assertEqual(items[0]["people"], [])
 
     def test_leader_cluster_separates_blobs(self):

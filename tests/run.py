@@ -28,13 +28,15 @@ import fixtures  # noqa: E402
 # suite -> (fixture builder, script)
 SUITES = {
     "features": ("basic", "features.mjs"),
+    "profiles": ("basic", "profiles.mjs"),
     "viewer": ("viewer", "viewer.mjs"),
     "zoom": ("viewer", "zoom.mjs"),
+    "mobile": ("viewer", "mobile.mjs"),
     "ai": ("basic", "ai.mjs"),
     "grid": ("grid", "grid.mjs"),
     "perf": ("grid", "perf.mjs"),
 }
-DEFAULT = ["backend", "features", "ai", "viewer", "zoom", "grid"]
+DEFAULT = ["backend", "features", "profiles", "ai", "viewer", "zoom", "mobile", "grid"]
 
 
 def free_port():
@@ -62,7 +64,7 @@ def find_browser():
 
 def run_backend():
     ok = True
-    for pattern in ("test_backend.py", "test_ai.py", "test_faces.py"):
+    for pattern in ("test_backend.py", "test_profiles.py", "test_ai.py", "test_faces.py"):
         suite = unittest.defaultTestLoader.discover(str(HERE), pattern=pattern)
         ok = unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful() and ok
     return ok

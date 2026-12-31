@@ -14,6 +14,7 @@ Photo Cull provides these core features:
 - Image grid with configurable columns.
 - Full-page viewer for focused inspection. It shows a screen-sized preview; click (or `Shift+Z`) zooms to 1:1 using the original file, drag or scroll to pan.
 - Star ratings (1 to 5) plus rating removal.
+- Profiles: several people can rate the same photos, each with their own ratings, and optionally see the average.
 - Metadata display (date/time and EXIF summary when available).
 - Sorting and grouping tools for faster review.
 - Multi-selection and keyboard-first navigation.
@@ -69,13 +70,32 @@ In addition to using a mouse/touch on the interface, almost any function in the 
 
 Shortcuts are listed in the help box, which is shown pressing the `?` key or clicking the "?" button in the top bar.
 
-Every shortcut except navigation keys (arrows, Home/End, Tab, Enter, Escape) can be rebound: press `K` or use *Customize shortcuts* in the help box. Bindings and view preferences are stored in the data directory's database, so they follow you across browsers. A shortcut can be bound in a given context (grid or full-page view); assigning a key that is already in use asks for confirmation first. Tags are created in the *Tags* dialog (`M`); each tag gets a "toggle tag" action you can bind to any key in the shortcuts dialog.
+Every shortcut except navigation keys (arrows, Home/End, Tab, Enter, Escape) can be rebound: press `K` or use *Customize shortcuts* in the help box. Bindings and view preferences are stored in the data directory's database, so they follow your profile across browsers. The theme is the exception: each browser remembers its own for each profile, so your phone and your computer can differ. A shortcut can be bound in a given context (grid or full-page view); assigning a key that is already in use asks for confirmation first. Tags are created in the *Tags* dialog (`M`); each tag gets a "toggle tag" action you can bind to any key in the shortcuts dialog.
+
+### Profiles
+
+Each profile has its own ratings, shortcuts and view preferences; tags, people and the AI index are shared by everybody. Open *Manage ▾ → Profiles…* to add, rename or delete profiles and to switch between them. With a single profile, the top bar shows nothing about profiles; with more, it shows the current one, and each browser remembers its choice (a new browser asks who is rating).
+
+You always see your own ratings, and filters and sorting use them. Turn on **Average** in the top bar (Shift+E) to also show the average over every profile that rated the photo, with the number of ratings, e.g. `Ø 3.7 (3)`. Ratings given by others while you work appear when the folder is reloaded.
+
+Profiles have **no password**: they keep ratings apart, they don't protect them. To let other computers in, start Photo Cull with `--host 0.0.0.0` (with Docker, remove `127.0.0.1:` from the port in `docker-compose.yml`), and only on a network you trust: anyone who can reach the page can see and download all the photos and use any profile.
+
+A database from an earlier version is converted at the first start: its ratings go to a profile named *Default*, and a copy of the old file is kept as `.ratings.before-profiles.db`. Earlier versions can't rate photos on a converted database.
+
+### On a phone or tablet
+
+Touch devices and narrow windows get a compact interface. Start Photo Cull with `--host 0.0.0.0` and open `http://<address of the computer>:12121` on the phone, connected to the same network. Read the warning in [Profiles](#profiles) first: there is no password.
+
+- **Grid**: tap a photo to open it. Long-press to start selecting, then tap to add or remove photos; long-press another photo to select everything in between. Pinch to change the number of columns.
+- **Full-page view**: swipe left or right to change photo and down to close, pinch or double-tap to zoom, tap to hide the controls.
+- **Rating bar**: the stars rate the open photo or the selected ones; tap the current rating again to remove it. *More* has tags, download and, in the AI edition, face identification and similar photos.
+- **☰** opens the folders and **Options** has everything else from the top bar. The back button closes whatever is open.
 
 ### Data storage
 
 Photo Cull stores app data outside your original photo files:
 
-- `.ratings.db`: SQLite database of ratings, tags and cached metadata.
+- `.ratings.db`: SQLite database of profiles, ratings, tags and cached metadata.
 - `.cache/`: generated JPEG thumbnails.
 - `.models/`: AI edition only, the downloaded search and face models.
 - `.faces/`: AI edition only, cached face thumbnails.
@@ -240,7 +260,7 @@ For commercial use pick the XLM-Roberta model in the *AI* dialog. The libraries 
 
 ```
 python tests/run.py                 # backend unit tests + browser tests on synthetic photos
-python tests/run.py zoom viewer     # selected suites (backend, features, viewer, zoom, grid, perf)
+python tests/run.py zoom viewer     # selected suites (backend, features, profiles, ai, viewer, zoom, mobile, grid, perf)
 python tests/run.py --large 20000   # grid suite and a timing report with 20,000 images
 ```
 

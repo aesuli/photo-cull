@@ -113,7 +113,7 @@ class AITests(unittest.TestCase):
     def test_items_for_ranked_drops_deleted_files(self):
         self._index()
         (self.photos / "r2.jpg").unlink()
-        items = self.app._items_for_ranked(self.ai.search_text("red", None, 4))
+        items = self.app._items_for_ranked(self.ai.search_text("red", None, 4), self.app._list_profiles()[0]["id"])
         self.assertNotIn("r2.jpg", [i["path"] for i in items])
         self.assertIn("score", items[0])
         self.assertIn("tags", items[0])

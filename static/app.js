@@ -13,8 +13,23 @@ function debounce(func, wait) {
 const PREF_KEYS = [
   'showInfoOverlay', 'showRatingsOverlay', 'showExifOverlay', 'showGroupSeparators',
   'dateGroupingInterval', 'nameGroupingPrefixLength', 'includeSubdirectories',
-  'fitMode', 'theme', 'keyBindings', 'peopleSort',
+  'fitMode', 'theme', 'keyBindings', 'peopleSort', 'showAverage',
 ];
+/* ── Current profile ────────────────────────────────────────── */
+/* The page is bound to one profile from load to unload and names it in every request, so another tab
+   can use a different one. Switching profile reloads the page. */
+const PROFILE_STORAGE_KEY = 'photoCullProfile';
+let profiles = [];           // [{id, name, ratings}]
+let currentProfile = null;   // one of `profiles`
+
+async function apiFetch(url, options = {}) {
+  const headers = { ...options.headers };
+  if (currentProfile) headers['X-Photo-Cull-Profile'] = String(currentProfile.id);
+  const res = await fetch(url, { ...options, headers });
+  if (res.status === 401) window.location.reload();   // the profile was deleted elsewhere: choose again
+  return res;
+}
+
 let prefs = {};
 let pendingPrefs = {};
 let prefsFlushTimer = null;
@@ -28,7 +43,7 @@ function flushPrefs() {
   const values = pendingPrefs;
   pendingPrefs = {};
   if (Object.keys(values).length === 0) return;
-  fetch('/api/settings_save', {
+  apiFetch('/api/settings_save', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ values }),
@@ -44,12 +59,13 @@ function prefSet(key, value) {
 
 async function loadPrefs() {
   try {
-    const res = await fetch('/api/settings');
+    const res = await apiFetch('/api/settings');
     if (res.ok) prefs = await res.json();
   } catch (error) {
     console.error('Failed to load settings:', error);
   }
-  // One-time migration of values saved by older versions in this browser.
+  // One-time migration of values saved by older versions in this browser (they had no profiles).
+  if (profiles.length > 1) return;
   for (const key of PREF_KEYS) {
     if (prefGet(key) !== null) continue;
     const legacy = window.localStorage.getItem(key);
@@ -61,7 +77,7 @@ window.addEventListener('pagehide', flushPrefs);
 
 /* ── State ──────────────────────────────────────────────────── */
 let allImages  = [];   // everything returned by the server for the current folder
-let imageList  = [];   // allImages after the tag filter, sorted: [{name, path, date, time, exif, rating, tags}, …]
+let imageList  = [];   // allImages after the tag filter, sorted: [{name, path, date, time, exif, rating, others, tags}, …]
 let tagDefs    = [];   // [{name, color}]
 let personFilter = ''; // '' = all, otherwise a person's name (AI edition)
 let suggestTag = '';   // tag under review while the grid shows tag suggestions
@@ -72,6 +88,7 @@ let cols       = 4;
 let fitMode    = 'fill';
 let infoOverlayVisible = false;
 let ratingsOverlayVisible = true;
+let averageVisible = false;   // show the average rating of all profiles next to one's own
 let exifOverlayVisible = true;
 let groupSeparatorsVisible = true;
 let dateGroupingInterval = 'day';
@@ -107,6 +124,7 @@ const sortBtn     = document.getElementById('sort-toggle');
 const sort2Btn    = document.getElementById('sort2-toggle');
 const infoBtn     = document.getElementById('info-toggle');
 const ratingBtn   = document.getElementById('rating-toggle');
+const averageBtn  = document.getElementById('average-toggle');
 const groupBtn    = document.getElementById('group-toggle');
 const directoryScopeBtn = document.getElementById('directory-scope-toggle');
 const groupDateWrap = document.getElementById('group-date-wrap');
@@ -133,6 +151,7 @@ const fullPageName    = document.getElementById('fullpage-name');
 const fullPageDateTime = document.getElementById('fullpage-datetime');
 const fullPageExif    = document.getElementById('fullpage-exif');
 const fullPageRating  = document.getElementById('fullpage-rating');
+const fullPageAverage = document.getElementById('fullpage-average');
 const fullPageCounter = document.getElementById('fullpage-counter');
 const fullPageInfo    = document.getElementById('fullpage-info');
 
@@ -144,6 +163,7 @@ const debouncedGroupNameRender = debounce(() => {
 }, 220);
 
 grid.addEventListener('click', (event) => {
+  if (handleGridTap(event)) return;
   const ratingChip = event.target.closest('.cell-info-chip.rating');
   if (ratingChip && grid.contains(ratingChip)) {
     event.stopPropagation();
@@ -283,7 +303,7 @@ function remapSelectionByPaths(selectedPaths, activePath, anchorPath) {
   activeIndex = imageList.findIndex((item) => item.path === activePath);
   anchorIndex = imageList.findIndex((item) => item.path === anchorPath);
 
-  if (selectedIndexes.size === 0 && imageList.length > 0) {
+  if (selectedIndexes.size === 0 && imageList.length > 0 && !isTouchUi()) {
     selectedIndexes.add(0);
     activeIndex = 0;
     anchorIndex = 0;
@@ -340,6 +360,23 @@ function setRatingsOverlayVisible(visible) {
   grid.dataset.showRatings = ratingsOverlayVisible ? 'true' : 'false';
   ratingBtn.textContent = ratingsOverlayVisible ? 'Ratings: On' : 'Ratings: Off';
   applyFullPageOverlayVisibility();
+}
+
+function setAverageVisible(visible) {
+  averageVisible = Boolean(visible);
+  const shown = averageVisible && profiles.length > 1;
+  grid.dataset.showAverage = shown ? 'true' : 'false';
+  fullPageAverage.style.display = shown ? '' : 'none';
+  averageBtn.textContent = averageVisible ? 'Average: On' : 'Average: Off';
+}
+
+function toggleAverage() {
+  setAverageVisible(!averageVisible);
+  prefSet('showAverage', averageVisible ? 'true' : 'false');
+  if (averageVisible && !ratingsOverlayVisible) {   // the average is part of the ratings overlay
+    setRatingsOverlayVisible(true);
+    prefSet('showRatingsOverlay', 'true');
+  }
 }
 
 function setExifOverlayVisible(visible) {
@@ -453,6 +490,10 @@ const THEME_LABELS = { light: 'Theme: Light', dark: 'Theme: Dark', system: 'Them
 const systemDarkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 let themeSetting = 'system';
 
+// The theme is kept in this browser, one per profile, so a phone and a computer can differ. The value in
+// the profile's settings, written by older versions, is only the starting point on a device without its own.
+const themeStorageKey = (profileId) => `photoCullTheme.${profileId}`;
+
 // themeSetting is the user's choice (light/dark/system); body[data-theme] is the resolved light/dark.
 function applyTheme(setting) {
   themeSetting = THEME_CYCLE.includes(setting) ? setting : 'system';
@@ -465,11 +506,12 @@ function applyTheme(setting) {
 
 function cycleTheme() {
   applyTheme(THEME_CYCLE[(THEME_CYCLE.indexOf(themeSetting) + 1) % THEME_CYCLE.length]);
-  prefSet('theme', themeSetting);
+  if (currentProfile) window.localStorage.setItem(themeStorageKey(currentProfile.id), themeSetting);
 }
 
 function initTheme() {
-  applyTheme(prefGet('theme') || 'system');
+  const saved = currentProfile && window.localStorage.getItem(themeStorageKey(currentProfile.id));
+  applyTheme(saved || prefGet('theme') || 'system');
   if (systemDarkQuery) systemDarkQuery.addEventListener('change', () => applyTheme(themeSetting));
 }
 
@@ -670,7 +712,7 @@ async function pollImageLoadProgress(loadId, requestId) {
   }
 
   try {
-    const res = await fetch(`/api/load_progress?load_id=${encodeURIComponent(loadId)}`);
+    const res = await apiFetch(`/api/load_progress?load_id=${encodeURIComponent(loadId)}`);
     if (res.ok && requestId === imageLoadRequestId) {
       const progress = await res.json();
       setGridLoadingLabel(formatImageLoadProgress(progress));
@@ -760,7 +802,12 @@ function buildCell(item, index) {
   tagBox.className = 'cell-tags';
   renderTagChips(tagBox, item.tags, item.people);
 
+  const average = document.createElement('span');
+  average.className = 'cell-info-chip average';
+  renderAverage(average, item);
+
   bottom.appendChild(stars);
+  bottom.appendChild(average);
   bottom.appendChild(tagBox);
   info.appendChild(top);
   info.appendChild(bottom);
@@ -1003,6 +1050,7 @@ function relayoutGrid() {
 
 function renderGrid() {
   clearRenderedGrid();
+  syncMobileUi();
   grid.style.setProperty('--cols', cols);
   grid.dataset.fitMode = fitMode;
   updatePhotoStats();
@@ -1024,6 +1072,15 @@ function renderGrid() {
 }
 
 gallery.addEventListener('scroll', scheduleGridWindowUpdate, { passive: true });
+
+/** Average over every profile that rated the photo, including the current one: "Ø 3.7 (3)". */
+function renderAverage(el, item) {
+  const [othersSum, othersCount] = item.others || [0, 0];
+  const own = getRatingValue(item);
+  const count = othersCount + (own ? 1 : 0);
+  el.textContent = count ? `Ø ${((othersSum + own) / count).toFixed(1)} (${count})` : '';
+  el.title = count ? `Average rating of ${count} profile${count > 1 ? 's' : ''}` : '';
+}
 
 function ratingToStars(rating) {
   const n = Number(rating);
@@ -1144,7 +1201,7 @@ async function downloadSelection(paths) {
   downloadBtn.disabled = true;
 
   try {
-    const res = await fetch('/api/download', {
+    const res = await apiFetch('/api/download', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1215,7 +1272,7 @@ async function setRatingForSelection(rating) {
   if (paths.length === 0) return;
 
   try {
-    const res = await fetch('/api/rate', {
+    const res = await apiFetch('/api/rate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ paths, rating }),
@@ -1235,6 +1292,8 @@ async function setRatingForSelection(rating) {
       if (!selectedIndexes.has(index) || index >= imageList.length) return;
       const ratingNode = cell.querySelector('.cell-info-chip.rating');
       if (ratingNode) ratingNode.textContent = ratingToStars(imageList[index].rating);
+      const averageNode = cell.querySelector('.cell-info-chip.average');
+      if (averageNode) renderAverage(averageNode, imageList[index]);
     });
     updateStaleBadge();
   } catch (error) {
@@ -1331,7 +1390,7 @@ async function setRatingForIndex(imageIndex, rating) {
   const paths = [item.path];
 
   try {
-    const res = await fetch('/api/rate', {
+    const res = await apiFetch('/api/rate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ paths, rating }),
@@ -1346,9 +1405,12 @@ async function setRatingForIndex(imageIndex, rating) {
     if (ratingNode) {
       ratingNode.textContent = ratingToStars(rating);
     }
+    const averageNode = cellEls.get(imageIndex)?.querySelector('.cell-info-chip.average');
+    if (averageNode) renderAverage(averageNode, item);
 
     if (fullPageIndex === imageIndex) {
       fullPageRating.textContent = ratingToStars(rating);
+      renderAverage(fullPageAverage, item);
     }
     updateStaleBadge();
   } catch (error) {
@@ -1383,6 +1445,7 @@ function updateSelectionStyles() {
     cell.classList.toggle('selected', selectedIndexes.has(index));
     cell.classList.toggle('active', index === activeIndex);
   });
+  syncMobileUi();
 }
 
 function handleCellSelection(index, event) {
@@ -1404,7 +1467,7 @@ function handleCellSelection(index, event) {
 function setDefaultSelection() {
   selectedIndexes.clear();
   if (imageList.length > 0) {
-    selectedIndexes.add(0);
+    if (!isTouchUi()) selectedIndexes.add(0);
     activeIndex = 0;
     anchorIndex = 0;
   } else {
@@ -1551,6 +1614,7 @@ function updateFullPageBar() {
   fullPageDateTime.textContent = item.date && item.time ? `${item.date} ${item.time}` : item.date || item.time || '';
   fullPageExif.textContent = item.exif || 'no exif info';
   fullPageRating.textContent = ratingToStars(item.rating);
+  renderAverage(fullPageAverage, item);
   renderTagChips(fullPageTags, item.tags, item.people);
   fullPageCounter.textContent = `${fullPageIndex + 1} / ${imageList.length}`;
 }
@@ -1713,7 +1777,7 @@ function toggleZoom(focus) {
 (function initZoomInteractions() {
   const DRAG_THRESHOLD = 4;
   fullPageEl.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0 || fullPageIndex < 0) return;
+    if (event.button !== 0 || fullPageIndex < 0 || event.pointerType === 'touch') return;   // touch: initViewerTouch
     zoomState.drag = { sx: event.clientX, sy: event.clientY, ox: zoomState.x, oy: zoomState.y, moved: false };
     if (zoomState.active) fullPageEl.setPointerCapture(event.pointerId);
   });
@@ -1757,6 +1821,7 @@ function openFullPage(index) {
   updateFullPageBar();
   applyFullPageOverlayVisibility();
   fullPageEl.classList.remove('hidden');
+  syncMobileUi();
 }
 
 function closeFullPage() {
@@ -1768,9 +1833,10 @@ function closeFullPage() {
   exitZoom();
   viewerPrefetched = [];
   fullPageImg.src = '';
+  document.body.classList.remove('m-bare');
   if (returnIndex >= 0 && returnIndex < imageList.length) {
     selectedIndexes.clear();
-    selectedIndexes.add(returnIndex);
+    if (!isTouchUi()) selectedIndexes.add(returnIndex);
     activeIndex = returnIndex;
     anchorIndex = returnIndex;
     updateSelectionStyles();
@@ -1927,6 +1993,7 @@ function isViewStale() {
 }
 
 function updateStaleBadge() {
+  syncMobileUi();
   const stale = isViewStale();
   staleBadge.classList.toggle('hidden', !stale);
   if (stale) {
@@ -1967,7 +2034,7 @@ function refreshTagFilterOptions() {
 
 async function loadTags() {
   try {
-    const res = await fetch('/api/tags');
+    const res = await apiFetch('/api/tags');
     if (res.ok) tagDefs = await res.json();
   } catch (error) {
     console.error('Failed to load tags:', error);
@@ -1988,7 +2055,7 @@ function refreshAllTagChips() {
 }
 
 async function postJson(url, body) {
-  const res = await fetch(url, {
+  const res = await apiFetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -2219,6 +2286,8 @@ const ACTIONS = [
     run: () => { setInfoOverlayVisible(!infoOverlayVisible); persistToggle('showInfoOverlay', () => infoOverlayVisible); } },
   { id: 'toggle-ratings', group: 'View', label: 'Show/hide ratings and tags overlay', defaultKey: 'Shift+r',
     run: () => { setRatingsOverlayVisible(!ratingsOverlayVisible); persistToggle('showRatingsOverlay', () => ratingsOverlayVisible); } },
+  { id: 'toggle-average', group: 'View', needs: 'profiles', label: 'Show/hide the average rating of all profiles', defaultKey: 'Shift+e',
+    run: () => toggleAverage() },
   { id: 'toggle-exif', group: 'View', label: 'Show/hide EXIF info', defaultKey: 'Shift+x',
     run: () => { setExifOverlayVisible(!exifOverlayVisible); persistToggle('showExifOverlay', () => exifOverlayVisible); } },
   { id: 'toggle-groups', group: 'View', label: 'Show/hide group separators', defaultKey: 'Shift+g',
@@ -2263,7 +2332,7 @@ function getAllActions() {
     id: `tag:${tag.name}`, group: 'Tags', context: 'any', label: `Toggle tag "${tag.name}" on selected image(s)`, defaultKey: '',
     run: () => toggleTagOnTargets(tag.name),
   }));
-  const on = { ai: aiEnabled, faces: facesEnabled };
+  const on = { ai: aiEnabled, faces: facesEnabled, profiles: profiles.length > 1 };
   return [...ACTIONS.filter((a) => !a.needs || on[a.needs]), ...tagActions];
 }
 
@@ -2322,6 +2391,7 @@ function rebuildKeyIndex() {
     [fitBtn, 'Toggle fill / fit image mode', 'toggle-fit'],
     [infoBtn, 'Toggle filename and date-time overlay', 'toggle-info'],
     [ratingBtn, 'Toggle ratings and tags overlay', 'toggle-ratings'],
+    [averageBtn, 'Show the average rating of all profiles next to yours', 'toggle-average'],
     [directoryScopeBtn, 'Toggle current folder / include subdirectories', 'toggle-scope'],
     [sortBtn, 'Cycle primary sort mode', 'sort-primary'],
     [sort2Btn, 'Cycle secondary sort mode', 'sort-secondary'],
@@ -2389,6 +2459,14 @@ function renderHelp() {
     helpContent.appendChild(p);
   };
 
+  if (isTouchUi()) {
+    addLine('Tap', 'open a photo, or add/remove it while selecting.');
+    addLine('Long press', 'start selecting; again on another photo to select everything in between.');
+    addLine('Pinch (grid)', 'change the number of columns.');
+    addLine('Swipe (full-page)', 'left / right for the next / previous photo, down to close.');
+    addLine('Pinch or double tap (full-page)', 'zoom; tap once to hide the controls.');
+    addLine('Star', 'rate; tap the current rating again to remove it.');
+  }
   addLine('Arrow keys', 'move selection by one cell (Shift extends range, Ctrl adds target).');
   addLine('Home / End', 'jump to first / last image.');
   addLine('Tab', 'switch keyboard focus between the grid and the directory tree.');
@@ -2561,7 +2639,8 @@ function closeShortcutsDialog() {
 function isDialogOpen() {
   return !tagsModal.classList.contains('hidden') || !shortcutsModal.classList.contains('hidden')
     || !aiModal.classList.contains('hidden') || !peopleModal.classList.contains('hidden')
-    || !assignModal.classList.contains('hidden') || !reassignModal.classList.contains('hidden');
+    || !assignModal.classList.contains('hidden') || !reassignModal.classList.contains('hidden')
+    || !profilesModal.classList.contains('hidden');
 }
 
 document.getElementById('shortcuts-close').addEventListener('click', closeShortcutsDialog);
@@ -2585,7 +2664,8 @@ document.addEventListener('keydown', (event) => {
   if (isDialogOpen()) {
     if (event.key === 'Escape') {
       event.preventDefault();
-      if (!reassignModal.classList.contains('hidden')) closeReassignDialog();
+      if (!profilesModal.classList.contains('hidden')) closeProfilesDialog();
+      else if (!reassignModal.classList.contains('hidden')) closeReassignDialog();
       else if (!assignModal.classList.contains('hidden')) closeAssignDialog();
       else if (!peopleModal.classList.contains('hidden')) closePeopleDialog();
       else if (!aiModal.classList.contains('hidden')) closeAiDialog();
@@ -2671,6 +2751,8 @@ ratingBtn.addEventListener('click', () => {
   prefSet('showRatingsOverlay', ratingsOverlayVisible ? 'true' : 'false');
 });
 
+averageBtn.addEventListener('click', toggleAverage);
+
 groupBtn.addEventListener('click', () => {
   setGroupSeparatorsVisible(!groupSeparatorsVisible);
   prefSet('showGroupSeparators', groupSeparatorsVisible ? 'true' : 'false');
@@ -2748,6 +2830,7 @@ fullPageRating.addEventListener('click', (event) => {
 
 /* ── Image loading ──────────────────────────────────────────── */
 async function loadImages(dir) {
+  document.body.classList.remove('m-drawer');
   clearSearchState();
   currentDir = dir || '';
   noteViewReloaded();
@@ -2770,7 +2853,7 @@ async function loadImages(dir) {
   imageLoadController = new AbortController();
 
   try {
-    const res = await fetch(`/api/images?dir=${encodeURIComponent(dir)}&recursive=${includeSubdirectories ? '1' : '0'}&load_id=${encodeURIComponent(loadId)}`, {
+    const res = await apiFetch(`/api/images?dir=${encodeURIComponent(dir)}&recursive=${includeSubdirectories ? '1' : '0'}&load_id=${encodeURIComponent(loadId)}`, {
       signal: imageLoadController.signal,
     });
     if (!res.ok) throw new Error(res.statusText);
@@ -2803,7 +2886,7 @@ async function loadImages(dir) {
 
 /* ── Directory tree ─────────────────────────────────────────── */
 async function fetchTreeChildren(dir) {
-  const res = await fetch(`/api/tree?dir=${encodeURIComponent(dir)}`);
+  const res = await apiFetch(`/api/tree?dir=${encodeURIComponent(dir)}`);
   if (!res.ok) return [];
   return res.json();
 }
@@ -3000,7 +3083,7 @@ async function pollChanges() {
   let again = true;
   try {
     if (!document.hidden) {
-      const res = await fetch(`/api/changes?since=${changesGen ?? 0}`);
+      const res = await apiFetch(`/api/changes?since=${changesGen ?? 0}`);
       if (res.ok) {
         const data = await res.json();
         if (!data.enabled) { again = false; return; }       // watching unavailable: stop polling
@@ -3119,6 +3202,10 @@ function endSidebarResize() {
 }
 
 function toggleSidebarVisibility() {
+  if (isMobileUi()) {
+    if (document.body.classList.contains('m-drawer')) closeMobilePanels(); else openMobilePanel('m-drawer');
+    return;
+  }
   const willHide = !sidebar.classList.contains('hidden');
   if (willHide) {
     sidebarWidth = sidebar.offsetWidth || sidebarWidth;
@@ -3176,6 +3263,7 @@ document.addEventListener('visibilitychange', () => {
 
 
 gallery.addEventListener('click', () => {
+  if (isTouchUi()) return;   // it would scroll back to the active photo
   setKeyboardTarget('grid');
 });
 
@@ -3199,14 +3287,572 @@ fitBtn.addEventListener('click', () => {
   prefSet('fitMode', fitMode);
 });
 
+/* ── Profiles ───────────────────────────────────────────────── */
+const profilesModal   = document.getElementById('profiles-modal');
+const profilesTitle   = document.getElementById('profiles-title');
+const profilesList    = document.getElementById('profiles-list');
+const profilesError   = document.getElementById('profiles-error');
+const profilesClose   = document.getElementById('profiles-close');
+const profileAddName  = document.getElementById('profile-add-name');
+const profileBtn      = document.getElementById('profile-current');
+
+function useProfile(id) {
+  flushPrefs();   // still as the previous profile
+  window.localStorage.setItem(PROFILE_STORAGE_KEY, String(id));
+  window.location.reload();
+}
+
+/** Apply a new list of profiles: with a single one, nothing about profiles is shown in the top bar. */
+function setProfiles(list) {
+  profiles = list;
+  if (currentProfile) currentProfile = profiles.find((p) => p.id === currentProfile.id) || currentProfile;
+  const several = profiles.length > 1;
+  profileBtn.classList.toggle('hidden', !several || !currentProfile);
+  profileBtn.textContent = currentProfile ? `👤 ${currentProfile.name}` : '';
+  averageBtn.classList.toggle('hidden', !several);
+  setAverageVisible(averageVisible);
+}
+
+async function changeProfiles(url, body) {
+  profilesError.textContent = '';
+  try {
+    const data = await postJson(url, body);
+    setProfiles(data.profiles);
+    rebuildKeyIndex();
+    renderProfilesDialog();
+    return true;
+  } catch (error) {
+    profilesError.textContent = error.message;
+    renderProfilesDialog();
+    return false;
+  }
+}
+
+function renderProfilesDialog() {
+  profilesList.textContent = '';
+  for (const profile of profiles) {
+    const isCurrent = currentProfile !== null && profile.id === currentProfile.id;
+    const row = document.createElement('div');
+    row.className = 'tag-row';
+
+    const use = document.createElement('button');
+    use.type = 'button';
+    use.className = 'profile-use';
+    use.textContent = isCurrent ? 'Current' : 'Use';
+    use.disabled = isCurrent;
+    use.addEventListener('click', () => useProfile(profile.id));
+
+    if (!currentProfile) {      // choosing at startup: names only, nothing to edit by mistake
+      use.textContent = profile.name;
+      row.append(use);
+      profilesList.appendChild(row);
+      continue;
+    }
+
+    const name = document.createElement('input');
+    name.type = 'text';
+    name.maxLength = 40;
+    name.value = profile.name;
+    name.title = 'Rename';
+    name.addEventListener('change', () => {
+      const next = name.value.trim();
+      if (next && next !== profile.name) changeProfiles('/api/profile_save', { id: profile.id, name: next });
+      else name.value = profile.name;
+    });
+    name.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); name.blur(); }
+    });
+
+    const count = document.createElement('span');
+    count.className = 'dialog-hint';
+    count.textContent = `${profile.ratings} rated`;
+
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = 'Delete';
+    del.disabled = isCurrent;
+    del.title = isCurrent ? 'Switch to another profile to delete this one' : 'Delete this profile and its ratings';
+    del.addEventListener('click', () => {
+      if (window.confirm(`Delete profile "${profile.name}" and its ratings (${profile.ratings})? This cannot be undone.`)) {
+        changeProfiles('/api/profile_delete', { id: profile.id });
+      }
+    });
+
+    row.append(use, name, count, del);
+    profilesList.appendChild(row);
+  }
+}
+
+async function fetchProfiles() {
+  const res = await apiFetch('/api/profiles');
+  if (!res.ok) throw new Error(res.statusText);
+  return res.json();
+}
+
+async function openProfilesDialog() {
+  setHelpVisible(false);
+  profilesError.textContent = '';
+  profilesTitle.textContent = currentProfile ? 'Profiles' : 'Who is rating?';
+  profilesClose.classList.toggle('hidden', !currentProfile);
+  renderProfilesDialog();
+  profilesModal.classList.remove('hidden');
+  if (!currentProfile) return;
+  try {
+    setProfiles(await fetchProfiles());     // counts and profiles changed by others
+    renderProfilesDialog();
+  } catch (error) {
+    profilesError.textContent = error.message;
+  }
+}
+
+function closeProfilesDialog() {
+  if (currentProfile) profilesModal.classList.add('hidden');   // at startup a choice is needed
+}
+
+/** Find out who is using the page. Returns false when the user has to choose first. */
+async function initProfile() {
+  let list;
+  try {
+    list = await fetchProfiles();
+  } catch (error) {
+    console.error('Failed to load profiles:', error);
+    return true;
+  }
+  const saved = Number(window.localStorage.getItem(PROFILE_STORAGE_KEY));
+  currentProfile = list.find((p) => p.id === saved) || (list.length === 1 ? list[0] : null);
+  setProfiles(list);
+  if (currentProfile) {
+    window.localStorage.setItem(PROFILE_STORAGE_KEY, String(currentProfile.id));
+    return true;
+  }
+  openProfilesDialog();
+  return false;
+}
+
+document.getElementById('profiles-btn').addEventListener('click', openProfilesDialog);
+profileBtn.addEventListener('click', openProfilesDialog);
+profilesClose.addEventListener('click', closeProfilesDialog);
+profilesModal.addEventListener('click', (e) => { if (e.target === profilesModal) closeProfilesDialog(); });
+document.getElementById('profile-add-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = profileAddName.value.trim();
+  if (name && await changeProfiles('/api/profile_save', { name })) profileAddName.value = '';
+});
+
+/* ── Mobile interface ───────────────────────────────────────────
+   body.mobile: compact layout, on touch-first devices and in narrow windows.
+   body.touch: the main pointer is a finger. A tap opens a photo and a long press starts selecting, so
+   nothing is selected by default (it would be an invisible target for ratings and tags). */
+const mobileQuery = window.matchMedia('(pointer: coarse), (max-width: 760px)');
+const touchQuery = window.matchMedia('(pointer: coarse)');
+const mobileActions = document.getElementById('m-actions');
+const mobileSheet = document.getElementById('m-sheet');
+const MOBILE_PANELS = ['m-drawer', 'm-options', 'm-sheet'];
+const LONG_PRESS_MS = 450;
+const TOUCH_SLOP = 10;
+let suppressGridClick = false;   // the click that follows a long press or a pinch
+
+function isMobileUi() { return mobileQuery.matches; }
+function isTouchUi() { return touchQuery.matches; }
+
+function openMobilePanel(name) {
+  MOBILE_PANELS.forEach((panel) => document.body.classList.toggle(panel, panel === name));
+  if (name === 'm-sheet') renderMobileSheet();
+  armBackButton();
+}
+
+function closeMobilePanels() { document.body.classList.remove(...MOBILE_PANELS); }
+
+/** The photos the rating bar and the sheet act on. */
+function mobileTargets() {
+  const indexes = fullPageIndex >= 0 ? [fullPageIndex] : [...selectedIndexes];
+  return indexes.map((i) => imageList[i]).filter(Boolean);
+}
+
+function commonRating() {
+  const ratings = new Set(mobileTargets().map((item) => String(item.rating || '')));
+  return ratings.size === 1 ? [...ratings][0] : '';
+}
+
+/** Bring the mobile controls in line with the selection, the viewer and the current folder. */
+function syncMobileUi() {
+  const selecting = isTouchUi() && fullPageIndex < 0 && selectedIndexes.size > 0;
+  document.body.classList.toggle('m-selecting', selecting);
+  document.body.classList.toggle('m-viewer', fullPageIndex >= 0);
+  if (!isMobileUi()) return;
+  const folder = currentDir.replace(/\/+$/, '').split('/').pop() || 'Root folder';
+  document.getElementById('m-title').textContent = selecting
+    ? `${selectedIndexes.size} selected`
+    : `${searchQuery ? 'Results' : folder} (${imageList.length})`;
+  const rating = Number(commonRating());
+  mobileActions.querySelectorAll('.m-star').forEach((star) => {
+    star.classList.toggle('on', Number(star.dataset.rating) <= rating);
+  });
+  if (mobileTargets().length === 0) document.body.classList.remove('m-sheet');
+  else if (document.body.classList.contains('m-sheet')) renderMobileSheet();
+  armBackButton();
+}
+
+function clearTouchSelection() {
+  selectedIndexes.clear();
+  updateSelectionStyles();
+}
+
+function renderMobileSheet() {
+  const items = mobileTargets();
+  mobileSheet.textContent = '';
+  const heading = (text) => {
+    const h = document.createElement('h2');
+    h.textContent = text;
+    mobileSheet.appendChild(h);
+    const row = document.createElement('div');
+    row.className = 'm-row';
+    mobileSheet.appendChild(row);
+    return row;
+  };
+  const button = (row, text, run) => {
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.textContent = text;
+    el.addEventListener('click', run);
+    row.appendChild(el);
+    return el;
+  };
+  // Every action but tagging leaves the sheet and works on the grid selection.
+  const action = (row, text, run) => button(row, text, () => {
+    closeMobilePanels();
+    if (fullPageIndex >= 0) { selectedIndexes = new Set([fullPageIndex]); activeIndex = fullPageIndex; }
+    else if (selectedIndexes.size === 1) [activeIndex] = selectedIndexes;
+    run();
+  });
+
+  const tags = heading(items.length === 1 ? 'Tags' : `Tags of ${items.length} photos`);
+  for (const tag of tagDefs) {
+    const el = button(tags, tag.name, () => toggleTagOnTargets(tag.name));
+    el.className = 'm-tag';
+    el.style.setProperty('--tag-color', tag.color);
+    el.setAttribute('aria-pressed', String(items.every((item) => (item.tags || []).includes(tag.name))));
+  }
+  action(tags, tagDefs.length ? 'Edit tags…' : 'Create a tag…', openTagsDialog);
+
+  const actions = heading('Actions');
+  action(actions, 'Download', openDownloadConfirm);
+  if (facesEnabled) action(actions, 'Identify faces', openAssignDialog);
+  if (aiEnabled && items.length === 1) action(actions, 'Find similar', runSimilar);
+}
+
+/* Back button: while something is open over the grid there is an extra history entry, so "back" closes
+   it instead of leaving the page. */
+function openDialogElement() {
+  return document.querySelector('.dialog-modal:not(.hidden), #help-modal:not(.hidden), #download-modal:not(.hidden)');
+}
+
+function mobileLayerOpen() {
+  if (!currentProfile) return false;   // the profile choice at startup can't be dismissed
+  return Boolean(ratingSelector || openDialogElement() || fullPageIndex >= 0
+    || MOBILE_PANELS.some((panel) => document.body.classList.contains(panel))
+    || document.body.classList.contains('m-selecting'));
+}
+
+function armBackButton() {
+  if (!isMobileUi() || (window.history.state && window.history.state.photoCullLayer) || !mobileLayerOpen()) return;
+  window.history.pushState({ photoCullLayer: true }, '');
+}
+
+function closeTopLayer() {
+  if (ratingSelector) closeRatingSelector();
+  else if (MOBILE_PANELS.some((panel) => document.body.classList.contains(panel))) closeMobilePanels();
+  else if (openDialogElement()) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  else if (fullPageIndex >= 0) closeFullPage();
+  else clearTouchSelection();
+}
+
+window.addEventListener('popstate', () => {
+  if (!isMobileUi() || !mobileLayerOpen()) return;
+  closeTopLayer();
+  armBackButton();
+});
+document.addEventListener('click', () => window.setTimeout(armBackButton, 0), true);
+
+/** A tap on the grid. Returns false when the normal click handling should go on. */
+function handleGridTap(event) {
+  if (suppressGridClick) { suppressGridClick = false; return true; }
+  const cell = event.target.closest('.cell');
+  if (!isTouchUi() || !cell) return false;
+  const index = Number(cell.dataset.index);
+  if (selectedIndexes.size > 0) {
+    toggleOrAddSelection(index);
+    activeIndex = index;
+    anchorIndex = index;
+    updateSelectionStyles();
+    return true;
+  }
+  if (event.target.closest('.cell-info-chip.rating')) return false;
+  activeIndex = index;
+  openFullPage(index);
+  return true;
+}
+
+(function initGridTouch() {
+  let timer = 0;
+  let start = null;
+  let pinch = null;
+  const cancel = () => { window.clearTimeout(timer); timer = 0; };
+  gallery.addEventListener('pointerdown', (event) => {
+    cancel();
+    if (!isTouchUi() || !event.isPrimary) return;
+    suppressGridClick = false;
+    const cell = event.target.closest('.cell');
+    if (!cell) return;
+    start = { x: event.clientX, y: event.clientY };
+    timer = window.setTimeout(() => {
+      const index = Number(cell.dataset.index);
+      if (!cell.isConnected || index >= imageList.length) return;
+      suppressGridClick = true;
+      if (selectedIndexes.size > 0 && anchorIndex >= 0) addRangeSelection(anchorIndex, index);
+      else selectOnly(index);
+      activeIndex = index;
+      anchorIndex = index;
+      if (navigator.vibrate) navigator.vibrate(15);
+      updateSelectionStyles();
+    }, LONG_PRESS_MS);
+  });
+  gallery.addEventListener('pointermove', (event) => {
+    if (timer && Math.hypot(event.clientX - start.x, event.clientY - start.y) > TOUCH_SLOP) cancel();
+  });
+  gallery.addEventListener('pointerup', cancel);
+  gallery.addEventListener('pointercancel', cancel);
+  gallery.addEventListener('contextmenu', (event) => { if (isTouchUi()) event.preventDefault(); });
+
+  // Pinch changes the number of columns, once per gesture: re-laying out the grid removes the touched cells.
+  const spread = (touches) => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
+  gallery.addEventListener('touchstart', (event) => {
+    pinch = event.touches.length === 2 ? { from: spread(event.touches), to: 0 } : null;
+    if (pinch) cancel();
+  }, { passive: true });
+  gallery.addEventListener('touchmove', (event) => {
+    if (pinch && event.touches.length === 2) pinch.to = spread(event.touches);
+  }, { passive: true });
+  gallery.addEventListener('touchend', () => {
+    if (!pinch) return;
+    const ratio = pinch.to && pinch.from ? pinch.to / pinch.from : 1;
+    pinch = null;
+    suppressGridClick = true;
+    if (ratio > 1.2) setColumns(Math.min(cols - 1, Math.round(cols / ratio)));
+    else if (ratio < 0.83) setColumns(Math.max(cols + 1, Math.round(cols / ratio)));
+  });
+  gallery.addEventListener('touchcancel', () => { pinch = null; });
+})();
+
+/* Touch in the full-page view: swipe sideways to change photo and down to close, pinch or double tap to
+   zoom, drag to pan, tap to hide the controls. */
+(function initViewerTouch() {
+  const DOUBLE_TAP_MS = 280;
+  const MAX_ZOOM = 10;           // times the size that fits the window
+  const pointers = new Map();
+  let gesture = null;
+  let lastTap = null;
+  let tapTimer = 0;
+
+  const points = () => [...pointers.values()];
+  const middle = ([a, b]) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  const distance = ([a, b]) => Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+  const fitWidth = () => zoomState.w * Math.min(fullPageEl.clientWidth / zoomState.w, fullPageEl.clientHeight / zoomState.h);
+
+  function applySize(w, h) {
+    zoomState.w = w;
+    zoomState.h = h;
+    fullPageImg.style.width = `${w}px`;
+    fullPageImg.style.height = `${h}px`;
+  }
+
+  function startPinch() {
+    if (!zoomState.active) {
+      exitZoom();                // also drops a swipe in progress or a zoom still loading
+      const rect = fullPageImg.getBoundingClientRect();
+      if (!rect.width || !rect.height) { gesture = null; return; }
+      zoomState.x = rect.left;
+      zoomState.y = rect.top;
+      zoomState.active = true;
+      fullPageEl.classList.add('zoomed');
+      applySize(rect.width, rect.height);
+      applyZoomTransform();
+    }
+    const pair = points();
+    gesture = { type: 'pinch', mid: middle(pair), dist: distance(pair), x: zoomState.x, y: zoomState.y, w: zoomState.w, h: zoomState.h };
+  }
+
+  function movePinch() {
+    const pair = points();
+    const mid = middle(pair);
+    const g = gesture;
+    const scale = Math.min(distance(pair) / g.dist, Math.max(1, (fitWidth() * MAX_ZOOM) / g.w));
+    applySize(g.w * scale, g.h * scale);
+    zoomState.x = mid.x - (g.mid.x - g.x) * scale;
+    zoomState.y = mid.y - (g.mid.y - g.y) * scale;
+    applyZoomTransform();
+  }
+
+  function endPinch() {
+    const item = imageList[fullPageIndex];
+    if (zoomState.w <= fitWidth() * 1.05) {
+      exitZoom();
+      fullPageImg.src = viewerUrl('preview', item);
+      return;
+    }
+    // Zoomed in: replace the preview with the original, at the size already on screen.
+    const url = viewerUrl('photo', item);
+    if (zoomState.loader || fullPageImg.getAttribute('src') === url) return;
+    const token = viewerToken;
+    const loader = new Image();
+    zoomState.loader = loader;
+    loader.onload = () => {
+      zoomState.loader = null;
+      if (token === viewerToken && zoomState.active) fullPageImg.src = url;
+    };
+    loader.onerror = () => { zoomState.loader = null; };
+    loader.src = url;
+  }
+
+  function startDrag(point, moved) {
+    gesture = { type: zoomState.active ? 'pan' : 'swipe', sx: point.x, sy: point.y, x: zoomState.x, y: zoomState.y,
+      axis: '', dx: 0, dy: 0, moved, time: performance.now() };
+  }
+
+  function endSwipe(g) {
+    const speed = Math.abs(g.dx) / Math.max(1, performance.now() - g.time);
+    if (!zoomState.active) fullPageImg.style.transform = '';
+    if (g.axis === 'y' && g.dy > 90) closeFullPage();
+    else if (g.axis === 'x' && (Math.abs(g.dx) > 70 || (Math.abs(g.dx) > 25 && speed > 0.4))) fullPageNavigate(g.dx < 0 ? 1 : -1);
+  }
+
+  function tap(event) {
+    const now = performance.now();
+    const point = { x: event.clientX, y: event.clientY };
+    window.clearTimeout(tapTimer);
+    if (lastTap && now - lastTap.time < DOUBLE_TAP_MS && Math.hypot(point.x - lastTap.x, point.y - lastTap.y) < 40) {
+      lastTap = null;
+      toggleZoom(point);
+      return;
+    }
+    lastTap = { ...point, time: now };
+    tapTimer = window.setTimeout(() => {
+      if (fullPageIndex >= 0) document.body.classList.toggle('m-bare');
+    }, DOUBLE_TAP_MS);
+  }
+
+  fullPageEl.addEventListener('pointerdown', (event) => {
+    if (event.pointerType !== 'touch' || fullPageIndex < 0) return;
+    if (event.isPrimary) pointers.clear();
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.size === 1) startDrag(points()[0], false);
+    else if (pointers.size === 2) startPinch();
+  });
+  fullPageEl.addEventListener('pointermove', (event) => {
+    if (!pointers.has(event.pointerId) || !gesture) return;
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (gesture.type === 'pinch') { movePinch(); return; }
+    const g = gesture;
+    g.dx = event.clientX - g.sx;
+    g.dy = event.clientY - g.sy;
+    if (!g.moved && Math.hypot(g.dx, g.dy) < TOUCH_SLOP) return;
+    g.moved = true;
+    if (g.type === 'pan') {
+      zoomState.x = g.x + g.dx;
+      zoomState.y = g.y + g.dy;
+      applyZoomTransform();
+      return;
+    }
+    if (zoomState.active) return;      // a double-tap zoom finished loading under the finger
+    if (!g.axis) g.axis = Math.abs(g.dx) >= Math.abs(g.dy) ? 'x' : 'y';
+    const next = fullPageIndex + (g.dx < 0 ? 1 : -1);
+    const resist = next < 0 || next >= imageList.length ? 0.25 : 1;
+    fullPageImg.style.transform = g.axis === 'x' ? `translateX(${g.dx * resist}px)` : `translateY(${Math.max(0, g.dy)}px)`;
+  });
+  const end = (event) => {
+    if (!pointers.delete(event.pointerId) || !gesture) return;
+    const g = gesture;
+    gesture = null;
+    if (fullPageIndex < 0) return;
+    if (g.type === 'pinch') {
+      endPinch();
+      if (pointers.size === 1) startDrag(points()[0], true);   // the other finger goes on panning
+    } else if (event.type === 'pointercancel') {
+      if (!zoomState.active) fullPageImg.style.transform = '';
+    } else if (g.moved) {
+      if (g.type === 'swipe') endSwipe(g);
+    } else if (!event.target.closest('.rating')) {
+      tap(event);
+    }
+  };
+  fullPageEl.addEventListener('pointerup', end);
+  fullPageEl.addEventListener('pointercancel', end);
+})();
+
+(function initMobileUi() {
+  for (let n = 1; n <= 5; n += 1) {
+    const star = document.createElement('button');
+    star.type = 'button';
+    star.className = 'm-star';
+    star.dataset.rating = String(n);
+    star.textContent = '★';
+    star.setAttribute('aria-label', `${n} star${n > 1 ? 's' : ''}`);
+    star.addEventListener('click', () => applyRating(commonRating() === String(n) ? '' : String(n)));
+    mobileActions.insertBefore(star, document.getElementById('m-more'));
+  }
+  const on = (id, run) => document.getElementById(id).addEventListener('click', run);
+  on('m-more', () => openMobilePanel('m-sheet'));
+  on('m-folders', () => openMobilePanel('m-drawer'));
+  on('m-options', () => openMobilePanel('m-options'));
+  on('m-backdrop', closeMobilePanels);
+  on('m-viewer-close', closeFullPage);
+  on('m-clear', clearTouchSelection);
+  on('m-all', () => actionById('select-all').run());
+  on('m-refresh', () => (changesBadge.classList.contains('hidden') ? staleBadge : changesBadge).click());
+
+  // Leave the options once something in them opens a dialog or changes what the grid shows.
+  const header = document.getElementById('header');
+  header.addEventListener('click', (event) => {
+    if (event.target.closest('#manage-menu button, #profile-current, #help-toggle, #ai-similar-btn, #changes-badge, #stale-badge, .stats-segment')) closeMobilePanels();
+  });
+  header.addEventListener('submit', closeMobilePanels);
+
+  const apply = () => {
+    if (isTouchUi() && !document.body.classList.contains('touch')) selectedIndexes.clear();   // selected by default for the keyboard
+    document.body.classList.toggle('mobile', isMobileUi());
+    document.body.classList.toggle('touch', isTouchUi());
+    if (!isMobileUi()) closeMobilePanels();
+    updateSelectionStyles();
+  };
+  mobileQuery.addEventListener('change', apply);
+  touchQuery.addEventListener('change', () => { apply(); renderHelp(); });
+  apply();
+
+  if (isMobileUi()) setColumns(Math.max(3, Math.round(window.innerWidth / 130)));
+  // Turning the device keeps the photos at about the same size.
+  const orientation = window.screen.orientation;
+  if (orientation && orientation.addEventListener) {
+    let landscape = orientation.type.startsWith('landscape');
+    orientation.addEventListener('change', () => {
+      const now = orientation.type.startsWith('landscape');
+      if (now === landscape || !isTouchUi()) return;
+      landscape = now;
+      const ratio = Math.max(window.screen.width, window.screen.height) / Math.min(window.screen.width, window.screen.height);
+      setColumns(Math.max(2, Math.round(now ? cols * ratio : cols / ratio)));
+    });
+  }
+})();
+
 /* ── Init ───────────────────────────────────────────────────── */
 (async function init() {
+  if (!await initProfile()) return;   // choosing a profile reloads the page
   await loadPrefs();
   loadBindings();
   initTheme();
   initFitMode();
   initInfoOverlay();
   initRatingsOverlay();
+  setAverageVisible(prefGet('showAverage') === 'true');
   initExifOverlay();
   initGroupSeparators();
   initGroupingOptions();
@@ -3243,7 +3889,7 @@ function clearSearchState() {
 
 async function aiFetchStatus() {
   try {
-    const res = await fetch('/api/ai_status');
+    const res = await apiFetch('/api/ai_status');
     if (!res.ok) return null;
     aiInfo = await res.json();
   } catch (e) {
@@ -3257,6 +3903,8 @@ function showSearchResults(label, items, reviewTag = '') {
   searchQuery = label;
   suggestTag = reviewTag;
   suggestActions.classList.toggle('hidden', !reviewTag);
+  document.getElementById('suggest-hint').textContent = isTouchUi()
+    ? 'Long-press, then tap the photos that really match:' : 'Select the photos that really match, then:';
   if (reviewTag) {
     document.getElementById('suggest-accept').textContent = `Tag selected “${reviewTag}”`;
     document.getElementById('suggest-reject').textContent = `Not “${reviewTag}”`;
@@ -3274,7 +3922,7 @@ function showSearchResults(label, items, reviewTag = '') {
 async function aiRunSearch(url, label, reviewTag = '') {
   setGridLoading(true, 'Searching...');
   try {
-    const res = await fetch(url);
+    const res = await apiFetch(url);
     if (!res.ok) {
       const text = (await res.text()).replace(/<[^>]*>/g, ' ').trim();
       throw new Error(res.status === 409 ? (text.match(/(?:Model|This photo|Stop)[^.]*/) || [text])[0] : res.statusText);
@@ -3343,7 +3991,7 @@ function dropFromSuggestions(paths) {
 async function suggestionAction(endpoint, body) {
   const paths = getSelectedPaths();
   if (!suggestTag || paths.length === 0) return;
-  const res = await fetch(`/api/${endpoint}`, {
+  const res = await apiFetch(`/api/${endpoint}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ paths, tag: suggestTag, ...body }),
   });
@@ -3361,7 +4009,7 @@ async function aiAnalyzeTags() {
   btn.disabled = true;
   list.textContent = 'Analyzing…';
   try {
-    const res = await fetch(`/api/ai_suggest_summary?${aiScopeParams()}`);
+    const res = await apiFetch(`/api/ai_suggest_summary?${aiScopeParams()}`);
     if (!res.ok) throw new Error(res.statusText);
     const rows = await res.json();
     list.textContent = '';
@@ -3410,7 +4058,7 @@ const peopleBusy = () => peopleInfo && ['downloading', 'indexing', 'grouping'].i
 const faceUrl = (id) => `/api/face_crop?id=${id}`;
 
 async function apiJson(url, options) {
-  const res = await fetch(url, options);
+  const res = await apiFetch(url, options);
   if (!res.ok) {
     const text = (await res.text()).replace(/<[^>]*>/g, ' ');
     const m = text.match(/(?:Name|'|Unknown|Tag)[^\n]{0,120}/);
@@ -4055,7 +4703,7 @@ async function aiPoll() {
 }
 
 async function aiPost(endpoint, body) {
-  const res = await fetch(`/api/${endpoint}`, {
+  const res = await apiFetch(`/api/${endpoint}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}),
   });
   if (res.ok) aiInfo = await res.json();
