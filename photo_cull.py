@@ -1517,6 +1517,20 @@ class PhotoCullingApp:
 
         threading.Thread(target=run, name="thumb-warmup", daemon=True).start()
 
+    # Installable app. Both are served from the root (CherryPy maps the dot to an underscore): a service
+    # worker only controls pages below its own path.
+    @cherrypy.expose
+    def manifest_webmanifest(self):
+        cherrypy.response.headers["Cache-Control"] = "no-cache"
+        return cherrypy_static.serve_file(
+            str(_resource_root().resolve() / "static" / "manifest.webmanifest"), content_type="application/manifest+json")
+
+    @cherrypy.expose
+    def sw_js(self):
+        cherrypy.response.headers["Cache-Control"] = "no-cache"
+        return cherrypy_static.serve_file(
+            str(_resource_root().resolve() / "static" / "sw.js"), content_type="text/javascript")
+
     @cherrypy.expose
     def index(self, **kwargs):
         """Serve the single-page application shell."""
@@ -1526,6 +1540,13 @@ class PhotoCullingApp:
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Photo Cull</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/png" href="/static/icon-192.png">
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+  <meta name="theme-color" content="#111111">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Photo Cull">
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
@@ -1596,6 +1617,7 @@ class PhotoCullingApp:
                 <button id="people-btn" role="menuitem" class="hidden" title="Face recognition and people profiles">People&hellip;</button>
                 <button id="ai-btn" role="menuitem" class="hidden" title="AI index and settings">AI index&hellip;</button>
                 <button id="profiles-btn" role="menuitem" title="Profiles: each one has its own ratings and settings">Profiles&hellip;</button>
+                <button id="install-btn" role="menuitem" class="hidden" title="Open Photo Cull in its own window, from its own icon">Install app&hellip;</button>
             </div>
         </div>
         <button id="profile-current" class="hidden" title="Switch profile"></button>

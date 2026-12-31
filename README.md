@@ -91,6 +91,16 @@ Touch devices and narrow windows get a compact interface. Start Photo Cull with 
 - **Rating bar**: the stars rate the open photo or the selected ones; tap the current rating again to remove it. *More* has tags, download and, in the AI edition, face identification and similar photos.
 - **☰** opens the folders and **Options** has everything else from the top bar. The back button closes whatever is open.
 
+### Install as an app
+
+Photo Cull can be installed from the browser: it gets its own icon and opens in its own window, without the browser's bars. Use *Manage ▾ → Install app…* (on a phone, *Options → Install app…*).
+
+The installed app is a window on the Photo Cull server, so the server must be running; if it isn't, the app says so and opens as soon as it answers. The app is tied to the address it was installed from, including the port.
+
+- **On the computer that runs Photo Cull**: open `http://127.0.0.1:12121` in Chrome or Edge and install. In Safari on a Mac, use *File → Add to Dock*.
+- **iPhone and iPad**: open the address of the computer in Safari, then *Share → Add to Home Screen*.
+- **Android, and other computers**: Chrome and Edge only install from an `https` address. With plain `http` you get a shortcut that opens in the browser. One way to get `https` without opening Photo Cull to the whole network is [Tailscale](https://tailscale.com/kb/1242/tailscale-serve): install it on the computer and on the phone, run `tailscale serve --bg 12121` on the computer, and open the `https://….ts.net` address it prints. Photo Cull can then keep its default host. Any other reverse proxy with a certificate your phone trusts works too.
+
 ### Data storage
 
 Photo Cull stores app data outside your original photo files:
@@ -260,7 +270,7 @@ For commercial use pick the XLM-Roberta model in the *AI* dialog. The libraries 
 
 ```
 python tests/run.py                 # backend unit tests + browser tests on synthetic photos
-python tests/run.py zoom viewer     # selected suites (backend, features, profiles, ai, viewer, zoom, mobile, grid, perf)
+python tests/run.py zoom viewer     # selected suites (backend, features, profiles, ai, viewer, zoom, mobile, install, grid, perf)
 python tests/run.py --large 20000   # grid suite and a timing report with 20,000 images
 ```
 

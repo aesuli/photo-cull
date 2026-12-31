@@ -354,7 +354,10 @@ def main() -> int:
         }
     )
 
-    app_url = f"http://{args.host}:{server_port}"
+    # 0.0.0.0 means "every interface": browsers on this computer need a real address, and only treat
+    # a local one as secure, which installing the app requires.
+    browser_host = "127.0.0.1" if args.host == "0.0.0.0" else args.host
+    app_url = f"http://{browser_host}:{server_port}"
 
     # Start CherryPy in a background thread so the main thread can run Tk.
     cherrypy.config.update({"engine.autoreload.on": False})

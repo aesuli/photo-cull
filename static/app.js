@@ -502,6 +502,9 @@ function applyTheme(setting) {
     : themeSetting;
   document.body.dataset.theme = resolved;
   themeBtn.textContent = THEME_LABELS[themeSetting];
+  // Title bar of the installed app, status bar on phones.
+  document.querySelector('meta[name="theme-color"]').content =
+    getComputedStyle(document.body).getPropertyValue('--bg-header').trim();
 }
 
 function cycleTheme() {
@@ -3840,6 +3843,45 @@ function handleGridTap(event) {
       const ratio = Math.max(window.screen.width, window.screen.height) / Math.min(window.screen.width, window.screen.height);
       setColumns(Math.max(2, Math.round(now ? cols * ratio : cols / ratio)));
     });
+  }
+})();
+
+/* ── Installable app ────────────────────────────────────────── */
+/* Browsers only install pages from a secure address: https, or this computer itself. */
+let installPrompt = null;    // the browser's own install dialog, when it offers one
+
+function installHelp() {
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (ios) return 'In Safari, tap Share, then "Add to Home Screen".';
+  if (!window.isSecureContext) {
+    return 'This browser can only install Photo Cull from an https address, or on the computer that runs it '
+      + 'at http://127.0.0.1. See "Install as an app" in the README.\n\n'
+      + 'You can still use "Add to Home screen" in the browser menu to get a shortcut.';
+  }
+  return 'Use "Install" in the browser menu or in the address bar (Chrome, Edge), or "Add to Dock" in Safari. '
+    + 'If it is not there, Photo Cull may be installed already.';
+}
+
+(function initInstall() {
+  const button = document.getElementById('install-btn');
+  const installed = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  button.classList.toggle('hidden', installed);
+  window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    installPrompt = event;
+  });
+  window.addEventListener('appinstalled', () => {
+    installPrompt = null;
+    button.classList.add('hidden');
+  });
+  button.addEventListener('click', () => {
+    if (!installPrompt) { window.alert(installHelp()); return; }
+    installPrompt.prompt();
+    installPrompt = null;      // can be used only once; the browser sends another if it was dismissed
+  });
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch((error) => console.error('Service worker not registered:', error));
   }
 })();
 

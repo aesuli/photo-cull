@@ -32,11 +32,12 @@ SUITES = {
     "viewer": ("viewer", "viewer.mjs"),
     "zoom": ("viewer", "zoom.mjs"),
     "mobile": ("viewer", "mobile.mjs"),
+    "install": ("basic", "install.mjs"),
     "ai": ("basic", "ai.mjs"),
     "grid": ("grid", "grid.mjs"),
     "perf": ("grid", "perf.mjs"),
 }
-DEFAULT = ["backend", "features", "profiles", "ai", "viewer", "zoom", "mobile", "grid"]
+DEFAULT = ["backend", "features", "profiles", "ai", "viewer", "zoom", "mobile", "install", "grid"]
 
 
 def free_port():
@@ -105,6 +106,7 @@ def run_browser_suite(name, fixture, script, browser, work, large):
             TEST_URL=f"http://127.0.0.1:{port}/",
             TEST_PROFILE=str(work / f"profile_{name}"),
             TEST_CDP_PORT=str(free_port()),
+            TEST_SERVER_PID=str(server.pid),
         )
         try:
             return subprocess.run(["node", str(HERE / script)], env=env, timeout=900).returncode == 0
